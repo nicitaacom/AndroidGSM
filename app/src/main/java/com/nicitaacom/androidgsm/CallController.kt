@@ -664,14 +664,16 @@ class CallController(
     // The Bluetooth level holds the song too, so it never follows the ringing - the "tyyy" goes down in the voice path
     // instead (applyRingingQuieter). From the dial until the answer, with a song on, it is the max: the song plays at
     // the level it had between dials (the headset's media level is the max there too); Output vol = her voice, from
-    // the answer on. A wired headset plays the voice-call stream - the voice path's own volume, the song is not on it -
-    // so the ringing share multiplies in there.
+    // the answer on. "A song on" = the website sent a ringing share under 1 (it does so only while its song plays) -
+    // a website build without ringingGain keeps the old Output vol level, never the max with a full "tyyy".
+    // A wired headset plays the voice-call stream - the voice path's own volume, the song is not on it - so the ringing
+    // share multiplies in there.
     private fun setHeadsetCallVolume(isBluetooth: Boolean): String {
         val gain = AudioWebSocketHandler.playbackGain.coerceIn(0f, 1f)
         if (isBluetooth) {
             val max = audioManager.getStreamMaxVolume(STREAM_BLUETOOTH_SCO)
             if (scoVolumeBeforeCall < 0) scoVolumeBeforeCall = audioManager.getStreamVolume(STREAM_BLUETOOTH_SCO)
-            val isSongUntilAnswer = isDialRingingOut() && audioManager.isMusicActive
+            val isSongUntilAnswer = isDialRingingOut() && AudioWebSocketHandler.ringingGain < 1f
             val level = if (isSongUntilAnswer) max else (max * gain).roundToInt()
             audioManager.setStreamVolume(STREAM_BLUETOOTH_SCO, level, 0)
             return "Bluetooth call volume $level/$max${if (isSongUntilAnswer) " (the song's level until the answer)" else ""}"
