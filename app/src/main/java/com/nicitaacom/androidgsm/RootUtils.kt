@@ -48,12 +48,9 @@ object RootUtils {
         return process.exitValue() to (out + "\n" + err).trim()
     }
 
-    // WARNING: set_mixer_ctl binary is NOT in assets — it has never been built.
-    // The tinymix fallback below (slot 0 only) is what keeps audio working.
-    // DO NOT remove the fallback until the binary is built and placed in assets:
-    //   NDK=/home/kali/android-sdk/ndk/27.2.12479018 ./native/set_mixer_ctl/build_arm64.sh
-    //   cp <output> app/src/main/assets/set_mixer_ctl
-    // Removing the fallback without the binary = VOC_REC_DL never opens = tinycap silence = no audio.
+    // set_mixer_ctl is in assets (GsmService unpacks it); the tinymix fallback below (slot 0 only) is for a build
+    // without it - removing the fallback without the binary = VOC_REC_DL never opens = tinycap silence = no audio.
+    // To rebuild it into assets: NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh
     private fun setMixerElem(control: String, slot: Int, value: Int): Boolean {
         return if (nativeBinDir.isNotEmpty()) {
             val bin = "$nativeBinDir/set_mixer_ctl"
@@ -264,6 +261,31 @@ object RootUtils {
         for ((control, step) in micVolumeStepsBefore) runSuCommand("tinymix '$control' $step")
         micVolumeStepsBefore.clear()
     }
+
+    // The voice path's own volume for the dial's sound - the network's "tyyy" and her voice, never the song: the song
+    // joins the headset's link after this step. 0 = full (what the phone's audio driver sets for a Bluetooth call),
+    // VOICE_RX_MAX_STEP = the quietest. "Voice Rx Gain" takes { step, session id, ramp ms } in 1 write and has no read,
+    // so tinymix (it checks a range this control reports as 0..-1) never takes it - only set_mixer_ctl does.
+    fun updateVoiceRxStep(step: Int): Boolean {
+        if (nativeBinDir.isEmpty()) {
+            Log.w(TAG, "⚠️ Voice Rx Gain needs set_mixer_ctl - not unpacked")
+            return false
+        }
+        val safeStep = step.coerceIn(0, VOICE_RX_MAX_STEP)
+        val (exit, output) = runSuCommand(
+            "$nativeBinDir/set_mixer_ctl 0 'Voice Rx Gain' 0 $safeStep $ALL_VOICE_SESSIONS $VOICE_RX_RAMP_MS"
+        )
+        return (exit == 0).also { ok ->
+            if (ok) Log.d(TAG, "✅ Voice Rx Gain step $safeStep")
+            else Log.e(TAG, "❌ Voice Rx Gain step $safeStep failed (exit=$exit): $output")
+        }
+    }
+
+    // the audio driver's own numbers (audio.primary.sdm660.so platform_set_voice_volume): 6 steps, every voice session
+    // (0xFFFFFFFF), a 20 ms ramp
+    const val VOICE_RX_MAX_STEP = 5
+    private const val ALL_VOICE_SESSIONS = -1
+    private const val VOICE_RX_RAMP_MS = 20
 
     // Mute earpiece + speaker output so call audio is inaudible on the phone.
     fun mutePhoneSpeaker(): Boolean {

@@ -79,6 +79,9 @@ class AudioWebSocketHandler(
         private const val RINGBACK_EDGE_MS = 5
         @Volatile var micGain: Float = 1.0f
         @Volatile var playbackGain: Float = 0.7f
+        // the website's "ringing while music plays" share while the dial rings with music on, 1 otherwise - only the
+        // dial's own sound goes down by it (CallController.applyRingingQuieter), the song keeps its level
+        @Volatile var ringingGain: Float = 1.0f
         // true = browser-mic inject (DISABLED, kernel-panic path — see [[tinyplay-kernel-panic]]);
         // false = phone/headset mic handles uplink natively (WORKING). Default to the working one.
         @Volatile var useBrowserMicUplink: Boolean = false

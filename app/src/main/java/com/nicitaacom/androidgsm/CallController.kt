@@ -70,6 +70,10 @@ class CallController(
     // first time the website's "Output vol" sets it. -1 = this call never touched it.
     @Volatile private var scoVolumeBeforeCall = -1
 
+    // the voice path's step for the dial's own sound that this class set (RootUtils.updateVoiceRxStep) - 0 = full, the
+    // step the phone's audio driver sets for a Bluetooth call by itself
+    @Volatile private var voiceRxStep = 0
+
     // ANSWER_CALL came while a call was on and another one rang next to it (outreach-tool plan-05 task 19): the laptop
     // hangs the active call up first, and the ringing one is answered once Telecom removed the active one
     @Volatile private var isAnswerAfterEnd = false
@@ -202,6 +206,9 @@ class CallController(
         if (!callConnectedHandled.compareAndSet(false, true)) {
             log("📞 $source — audio already set up this call")
             sendCallConnectedIfAnswered(source)
+            // the answer: the headset goes from the song's max to Output vol first, then the dial's own sound back to
+            // full - her first words never come at the max (su = its own thread)
+            if (source == SOURCE_ANSWERED && browserDrivenCall) Thread { applyPhoneAudibility() }.start()
             return
         }
         setCallActive(true)
@@ -316,6 +323,8 @@ class CallController(
             if (wasBrowserDriven && wasConnected) callSounds.play(R.raw.end_call)
             RootUtils.disableIncallMusicCapture()
             RootUtils.disableIncallMusicInjection()
+            // a dial nobody answered ends with the dial's own sound still lowered - the next one starts at full
+            if (voiceRxStep != 0) updateVoiceRxStep(0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.clearCommunicationDevice()
             // Every call: a manual call's cue (started in onCallDisconnected) may still be sounding
             // too, and the mode reset below would re-route it mid-clip. No-op when nothing plays.
@@ -652,19 +661,48 @@ class CallController(
     // above is the max. A Bluetooth headset has a volume stream of its own - while the call is on its link, Android
     // drops every STREAM_VOICE_CALL change (AudioPolicyManager "do not change in call volume if bluetooth is
     // connected"), so that stream changes nothing in the headset. 0% = the Bluetooth stream's lowest step.
+    // The Bluetooth level holds the song too, so it never follows the ringing - the "tyyy" goes down in the voice path
+    // instead (applyRingingQuieter). From the dial until the answer, with a song on, it is the max: the song plays at
+    // the level it had between dials (the headset's media level is the max there too); Output vol = her voice, from
+    // the answer on. A wired headset plays the voice-call stream - the voice path's own volume, the song is not on it -
+    // so the ringing share multiplies in there.
     private fun setHeadsetCallVolume(isBluetooth: Boolean): String {
         val gain = AudioWebSocketHandler.playbackGain.coerceIn(0f, 1f)
         if (isBluetooth) {
             val max = audioManager.getStreamMaxVolume(STREAM_BLUETOOTH_SCO)
             if (scoVolumeBeforeCall < 0) scoVolumeBeforeCall = audioManager.getStreamVolume(STREAM_BLUETOOTH_SCO)
-            val level = (max * gain).roundToInt()
+            val isSongUntilAnswer = isDialRingingOut() && audioManager.isMusicActive
+            val level = if (isSongUntilAnswer) max else (max * gain).roundToInt()
             audioManager.setStreamVolume(STREAM_BLUETOOTH_SCO, level, 0)
-            return "Bluetooth call volume $level/$max"
+            return "Bluetooth call volume $level/$max${if (isSongUntilAnswer) " (the song's level until the answer)" else ""}"
         }
         // a wired headset plays the voice-call stream; Android keeps it at step 1 or above
-        val level = (maxVoiceVolume * gain).roundToInt().coerceAtLeast(1)
+        val ringingShare = if (isDialRingingOut()) AudioWebSocketHandler.ringingGain else 1f
+        val level = (maxVoiceVolume * gain * ringingShare).roundToInt().coerceAtLeast(1)
         setVoiceVolume(level)
         return "voice volume $level/$maxVoiceVolume"
+    }
+
+    // While the dial rings out: the network's "tyyy" at the website's "ringing while music plays" share, set in the
+    // voice path - the song plays on at its own level. Answered or ended: full again. Blocks on su - call from a
+    // background thread.
+    private fun applyRingingQuieter() {
+        updateVoiceRxStep(if (isDialRingingOut()) ringingStep(AudioWebSocketHandler.ringingGain) else 0)
+    }
+
+    // the audio driver's own sum for a voice volume (voice_set_volume -> platform_set_voice_volume): 100% = step 0,
+    // 0% = the last step
+    private fun ringingStep(share: Float): Int = Math.round(RootUtils.VOICE_RX_MAX_STEP * (1f - share.coerceIn(0f, 1f)))
+
+    @Synchronized
+    private fun updateVoiceRxStep(step: Int) {
+        if (step == voiceRxStep) return
+        if (!RootUtils.updateVoiceRxStep(step)) {
+            log("⚠️ The dial's own sound: step $step not set - the voice path took no value")
+            return
+        }
+        voiceRxStep = step
+        log("🔉 The dial's own sound at step $step of ${RootUtils.VOICE_RX_MAX_STEP} (0 = full) - the song keeps its level")
     }
 
     // Wired to GsmService's SET_GAIN: the website moved "Output vol", or its ringing percent kicked in, during a
@@ -775,6 +813,7 @@ class CallController(
                 // the headset's call volume follows the website's "Output vol" (SET_GAIN playbackGain); while
                 // it rings with music on, the website lowers that gain to its "ringing while music plays" percent
                 val volumeText = setHeadsetCallVolume(isBluetooth = route == CallAudioState.ROUTE_BLUETOOTH)
+                if (route == CallAudioState.ROUTE_BLUETOOTH) applyRingingQuieter()
                 liftMusicOnCallLink()
                 RootUtils.mutePhoneSpeaker()
                 log("🎧 Headset carries the browser-driven call at $volumeText — phone itself quiet")

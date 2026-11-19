@@ -130,16 +130,16 @@ class GsmService : Service() {
                 log("WARNING: Could not acquire wake lock: ${error.message}")
             }
 
-            // Unpack set_mixer_ctl native binary from assets on first run.
+            // Unpack set_mixer_ctl native binary from assets - again whenever the build's copy differs: the app's files
+            // stay across an `adb install -r`, and "Voice Rx Gain" needs the build that takes 3 values in 1 call.
             // Enables full 2-slot BOOL mixer control on MIUI sdm660 (tinymix only handles slot 0).
             // If binary is missing from assets, RootUtils falls back to tinymix (slot 0 only).
-            // To build: NDK=/home/kali/android-sdk/ndk/27.2.12479018 ./native/set_mixer_ctl/build_arm64.sh
+            // To build: NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh
             try {
                 val dest = java.io.File(filesDir, "set_mixer_ctl")
-                if (!dest.exists()) {
-                    assets.open("set_mixer_ctl").use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    }
+                val assetBytes = assets.open("set_mixer_ctl").use { it.readBytes() }
+                if (!dest.exists() || !dest.readBytes().contentEquals(assetBytes)) {
+                    dest.writeBytes(assetBytes)
                     dest.setExecutable(true, false)
                 }
                 RootUtils.nativeBinDir = filesDir.absolutePath
@@ -507,12 +507,14 @@ class GsmService : Service() {
                 "SET_GAIN" -> {
                     val mic = (data["micGain"] as? Number)?.toFloat()
                     val playback = (data["playbackGain"] as? Number)?.toFloat()
+                    val ringing = (data["ringingGain"] as? Number)?.toFloat()
                     if (mic != null) AudioWebSocketHandler.micGain = mic.coerceIn(0f, 4f)
                     if (playback != null) AudioWebSocketHandler.playbackGain = playback.coerceIn(0f, 4f)
-                    log("🎚️ Gain: mic=${mic} playback=${playback}")
+                    if (ringing != null) AudioWebSocketHandler.ringingGain = ringing.coerceIn(0f, 1f)
+                    log("🎚️ Gain: mic=${mic} playback=${playback} ringing=${ringing}")
                     // on a browser-driven call a headset paired to the phone takes its call volume from
-                    // playbackGain - the website's "Output vol", or its "ringing while music plays" percent
-                    if (playback != null) callController.onPlaybackGainChanged()
+                    // playbackGain (the website's "Output vol"), the dial's own sound while it rings from ringingGain
+                    if (playback != null || ringing != null) callController.onPlaybackGainChanged()
                     // micGain - the website's "Mic vol": the mic the call uses right now
                     if (mic != null) callController.onMicGainChanged()
                 }

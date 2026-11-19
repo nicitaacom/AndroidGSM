@@ -2,8 +2,11 @@
  * set_mixer_ctl — set individual BOOL/INTEGER elements of an ALSA mixer control
  * by element index, bypassing mixer_ctl_get_array (broken on some MIUI tinyalsa).
  *
- * Usage: set_mixer_ctl <card> <control_name> <elem_idx> <value>
+ * Usage: set_mixer_ctl <card> <control_name> <elem_idx> <value> [<value> ...]
  *   e.g. set_mixer_ctl 0 "Incall_Music Audio Mixer MultiMedia1" 1 1
+ * More values fill elem_idx, elem_idx + 1, ... in ONE ioctl: "Voice Rx Gain" takes { step, session id, ramp ms } at
+ * once - it has no read handler, so 3 calls of 1 value each would send 2 zeros along every time.
+ *   e.g. set_mixer_ctl 0 "Voice Rx Gain" 0 3 -1 100
  */
 
 #include <stdio.h>
@@ -55,13 +58,13 @@ static int find_numid(int fd, const char *name,
 int main(int argc, char *argv[])
 {
     if (argc < 5) {
-        fprintf(stderr, "Usage: %s <card> <ctrl_name> <elem_idx> <value>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <card> <ctrl_name> <elem_idx> <value> [<value> ...]\n", argv[0]);
         return 1;
     }
     int card = atoi(argv[1]);
     const char *name = argv[2];
     unsigned int idx = (unsigned int)atoi(argv[3]);
-    long value = atol(argv[4]);
+    unsigned int valueCount = (unsigned int)(argc - 4);
 
     char path[64];
     snprintf(path, sizeof(path), "/dev/snd/controlC%d", card);
@@ -72,9 +75,9 @@ int main(int argc, char *argv[])
     unsigned int numid = 0, count = 0;
     if (find_numid(fd, name, &numid, &count) < 0) { close(fd); return 1; }
 
-    if (!count) count = idx + 1;
-    if (idx >= count) {
-        fprintf(stderr, "elem_idx %u >= count %u\n", idx, count);
+    if (!count) count = idx + valueCount;
+    if (idx + valueCount > count) {
+        fprintf(stderr, "elem_idx %u + %u values > count %u\n", idx, valueCount, count);
         close(fd); return 1;
     }
 
@@ -85,13 +88,15 @@ int main(int argc, char *argv[])
         fprintf(stderr, "warn: READ failed (%s), writing blind\n", strerror(errno));
 
     val.id.numid = numid;
-    val.value.integer.value[idx] = value;
+    for (unsigned int i = 0; i < valueCount; i++) val.value.integer.value[idx + i] = atol(argv[4 + i]);
 
     if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &val) < 0) {
-        fprintf(stderr, "WRITE '%s'[%u]=%ld: %s\n", name, idx, value, strerror(errno));
+        fprintf(stderr, "WRITE '%s'[%u..]: %s\n", name, idx, strerror(errno));
         close(fd); return 1;
     }
 
-    printf("OK: '%s'[%u] = %ld  (numid=%u count=%u)\n", name, idx, value, numid, count);
+    printf("OK: '%s'[%u..%u] =", name, idx, idx + valueCount - 1);
+    for (unsigned int i = 0; i < valueCount; i++) printf(" %ld", val.value.integer.value[idx + i]);
+    printf("  (numid=%u count=%u)\n", numid, count);
     close(fd); return 0;
 }
