@@ -43,6 +43,9 @@ class MusicPlayer(
     private var seekAtMs = 0L
     // the player a running SpeedTest measures for - a 2nd wait meanwhile starts no 2nd measure
     private var measuredPlayer: MediaPlayer? = null
+    // MUSIC_PAUSE came while the song still prepared - isPlaying is false then, so the pause did nothing and the song
+    // started anyway once prepared (2026-11-19 17:44:59 2 pauses, 17:45:02 "playing"). Every MUSIC_PLAY clears it
+    private var isPauseWanted = false
 
     // Not USAGE_MEDIA: AudioService mutes every MEDIA / GAME player for the whole call, from Telecom's
     // MODE_IN_CALL at the dial until MODE_NORMAL ("PlaybackActivityMonitor: call: muting piid" in the
@@ -59,22 +62,29 @@ class MusicPlayer(
     fun play(songUrl: String, positionSec: Double, volumePercent: Int, title: String) {
         releasePlayer()
         this.songUrl = songUrl
+        isPauseWanted = false
         volume = volumePercent.coerceIn(0, 100) / 100f
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(attributes)
             mp.setDataSource(songUrl)
             mp.setOnPreparedListener { prepared ->
-                cancelStartTimeout()
-                val startMs = (positionSec * 1000).toInt()
-                if (startMs > 0) {
-                    seekAtMs = System.currentTimeMillis()
-                    prepared.seekTo(startMs)
+                synchronized(this@MusicPlayer) {
+                    cancelStartTimeout()
+                    if (isPauseWanted) {
+                        log("🎵 MusicPlayer: \"$title\" is ready - stays paused, the browser paused it before the start")
+                        return@setOnPreparedListener
+                    }
+                    val startMs = (positionSec * 1000).toInt()
+                    if (startMs > 0) {
+                        seekAtMs = System.currentTimeMillis()
+                        prepared.seekTo(startMs)
+                    }
+                    prepared.setVolume(volume, volume)
+                    prepared.start()
+                    dropWatcher.start()
+                    log("🎵 MusicPlayer: playing \"$title\" from ${positionSec.toInt()} s at $volumePercent%")
                 }
-                prepared.setVolume(volume, volume)
-                prepared.start()
-                dropWatcher.start()
-                log("🎵 MusicPlayer: playing \"$title\" from ${positionSec.toInt()} s at $volumePercent%")
             }
             mp.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) onStall()
@@ -98,6 +108,9 @@ class MusicPlayer(
 
     @Synchronized
     fun pause() {
+        isPauseWanted = true
+        // paused before the start - nobody waits for the song, so its 5 s wait runs no SpeedTest
+        cancelStartTimeout()
         try {
             val mp = player ?: return
             if (mp.isPlaying) mp.pause()
