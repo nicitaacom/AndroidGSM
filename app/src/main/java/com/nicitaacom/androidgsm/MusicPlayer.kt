@@ -14,17 +14,22 @@ import android.os.Looper
  *
  * The slow-internet rule (his words: "if internet speed is low not allow to use this feature and use
  * internet for calls instead of music and calls"): no start within START_TIMEOUT_MS, or MAX_STALLS
- * buffering stalls within STALL_WINDOW_MS -> stop and report MUSIC_STOPPED { reason } to the browser,
- * which pauses the music site and shows the toast. He presses play again when he wants.
+ * buffering stalls within STALL_WINDOW_MS -> the phone measures its own speed (SpeedTest) while the song
+ * goes on. Below MIN_DOWNLOAD_MBPS / MIN_UPLOAD_MBPS -> stop and report MUSIC_STOPPED { reason } to the
+ * browser, which pauses the music site and shows the toast. Above both -> the song goes on, no toast:
+ * a wait on a fast line is the song server's first answer, not slow internet (2026-11-19 11:25: the
+ * song link's first answer took 10 s, the same link then measured 61.8 Mbit/s).
  */
 class MusicPlayer(
     private val log: GsmLogger,
-    // songUrl: the link that was playing - slow_internet measures the phone's download on it (SpeedTest).
-    // why: slow_internet's own line for the toast - the waits and the phone's radios at the last one, null otherwise
-    private val onStopped: (reason: String, songUrl: String?, why: String?) -> Unit,
+    // why: slow_internet's own line for the toast - the waits and the phone's radios at the last one, null otherwise.
+    // downloadMbps / uploadMbps: the phone's own speed that decided a slow_internet stop, null otherwise
+    private val onStopped: (reason: String, why: String?, downloadMbps: Double?, uploadMbps: Double?) -> Unit,
     onDrops: () -> Unit,
     // PhoneRadioState.describe - Wi-Fi band / dBm / link, Bluetooth, a call, the screen
     private val radioState: () -> String,
+    // SpeedTest.measure on the song link + the VPS - the phone's own ⬇️ / ⬆️ in Mbit/s, null = that half failed
+    private val measureSpeed: (songUrl: String?, onDone: (downloadMbps: Double?, uploadMbps: Double?) -> Unit) -> Unit,
 ) {
     private var player: MediaPlayer? = null
     private var songUrl: String? = null
@@ -35,6 +40,8 @@ class MusicPlayer(
     private var volume = 1f
     // ms of the last seek - the buffering right after it is the seek itself, not slow internet
     private var seekAtMs = 0L
+    // the player a running SpeedTest measures for - a 2nd wait meanwhile starts no 2nd measure
+    private var measuredPlayer: MediaPlayer? = null
 
     // Not USAGE_MEDIA: AudioService mutes every MEDIA / GAME player for the whole call, from Telecom's
     // MODE_IN_CALL at the dial until MODE_NORMAL ("PlaybackActivityMonitor: call: muting piid" in the
@@ -123,16 +130,43 @@ class MusicPlayer(
 
     /** Drops the player. A reason means the phone stopped on its own and the browser must hear about it. */
     @Synchronized
-    fun stop(reason: String?, why: String? = null) {
+    fun stop(reason: String?, why: String? = null, downloadMbps: Double? = null, uploadMbps: Double? = null) {
         releasePlayer()
         if (reason == null) {
             log("🎵 MusicPlayer: stopped by the browser")
             return
         }
         log("🎵 MusicPlayer: stopped - $reason${why?.let { " · $it" } ?: ""}")
-        onStopped(reason, songUrl, why)
+        onStopped(reason, why, downloadMbps, uploadMbps)
     }
 
+    // A wait rule tripped (no start in 5 s, or the 3rd stall in 60 s): the song keeps going while the phone measures
+    // its own speed, the stop needs a slow number. A failed half counts as 0 - no answer from the line is no line
+    @Synchronized
+    private fun stopIfInternetSlow(why: String) {
+        val waitedPlayer = player ?: return
+        if (measuredPlayer === waitedPlayer) return
+        measuredPlayer = waitedPlayer
+        log("🎵 MusicPlayer: $why - measuring the phone's speed before any stop")
+        measureSpeed(songUrl) { downloadMbps, uploadMbps -> onSpeedMeasured(waitedPlayer, why, downloadMbps, uploadMbps) }
+    }
+
+    @Synchronized
+    private fun onSpeedMeasured(waitedPlayer: MediaPlayer, why: String, downloadMbps: Double?, uploadMbps: Double?) {
+        if (measuredPlayer === waitedPlayer) measuredPlayer = null
+        // a new song, a stop or a release since the wait - the number belongs to a player that is gone
+        if (player !== waitedPlayer) return
+        val isSlow = (downloadMbps ?: 0.0) < MIN_DOWNLOAD_MBPS || (uploadMbps ?: 0.0) < MIN_UPLOAD_MBPS
+        if (isSlow) {
+            stop("slow_internet", why, downloadMbps, uploadMbps)
+            return
+        }
+        // 3 new waits before the next measure - not one SpeedTest per stall on the same song
+        stallTimesMs.clear()
+        log("🎵 MusicPlayer: the phone's internet is fast (⬇️ $downloadMbps ⬆️ $uploadMbps Mbit/s) - the song goes on, no stop")
+    }
+
+    @Synchronized
     private fun onStall() {
         val now = System.currentTimeMillis()
         // A seek empties the player's buffer, so it buffers once right after - counted as a stall, 3 clicks on a
@@ -149,14 +183,13 @@ class MusicPlayer(
         log("🎵 MusicPlayer: buffering stall ${stallTimesMs.size}/$MAX_STALLS in the last ${STALL_WINDOW_MS / 1000} s · $radio")
         if (stallTimesMs.size < MAX_STALLS) return
         val waitsSec = (now - stallTimesMs.first()) / 1000
-        stop("slow_internet", "$MAX_STALLS waits for the song in $waitsSec s · at the last one: $radio")
+        stopIfInternetSlow("$MAX_STALLS waits for the song in $waitsSec s · at the last one: $radio")
     }
 
     private fun scheduleStartTimeout() {
         cancelStartTimeout()
         val timeout = Runnable {
-            log("🎵 MusicPlayer: no start within ${START_TIMEOUT_MS / 1000} s")
-            stop("slow_internet", "the song did not start within ${START_TIMEOUT_MS / 1000} s · ${radioState()}")
+            stopIfInternetSlow("the song did not start within ${START_TIMEOUT_MS / 1000} s · ${radioState()}")
         }
         startTimeout = timeout
         mainHandler.postDelayed(timeout, START_TIMEOUT_MS)
@@ -171,6 +204,7 @@ class MusicPlayer(
         cancelStartTimeout()
         dropWatcher.stop()
         stallTimesMs.clear()
+        measuredPlayer = null
         try { player?.release() } catch (_: Exception) {}
         player = null
     }
@@ -180,5 +214,9 @@ class MusicPlayer(
         const val STALL_WINDOW_MS = 60_000L
         const val MAX_STALLS = 3
         const val SEEK_BUFFERING_MS = 3_000L
+        // the same 2 numbers as outreach-tool MIN_PHONE_DOWNLOAD_MBPS / MIN_PHONE_UPLOAD_MBPS (MUSIC_STOPPED_REASONS.ts):
+        // a 320 kbit/s MP3, and the call audio to the website with no headset on the phone (~0.35 Mbit/s)
+        const val MIN_DOWNLOAD_MBPS = 1.0
+        const val MIN_UPLOAD_MBPS = 0.5
     }
 }

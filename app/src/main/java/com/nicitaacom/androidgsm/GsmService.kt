@@ -49,28 +49,27 @@ class GsmService : Service() {
     private val musicPlayerLazy = lazy {
         MusicPlayer(
             log,
-            onStopped = { reason, songUrl, why -> sendMusicStopped(reason, songUrl, why) },
+            onStopped = { reason, why, downloadMbps, uploadMbps -> sendMusicStopped(reason, why, downloadMbps, uploadMbps) },
             onDrops = { cmdWsClient?.sendEvent("MUSIC_DROPS", emptyMap()) },
             radioState = { PhoneRadioState.describe(this) },
+            measureSpeed = { songUrl, onDone ->
+                val currentConfig = config
+                if (currentConfig == null) onDone(null, null)
+                else SpeedTest.measure(songUrl, currentConfig.BACKEND_URL, currentConfig.BACKEND_BEARER, log, onDone)
+            },
         )
     }
     private val musicPlayer: MusicPlayer by musicPlayerLazy
 
-    // slow_internet waits for the phone's own speed (SpeedTest, up to ~8 s) so the website shows it next to the
-    // laptop's; a half that failed is left out of the event. why = the waits + the radios, the toast's own line
-    private fun sendMusicStopped(reason: String, songUrl: String?, why: String?) {
-        val currentConfig = config
-        if (reason != "slow_internet" || currentConfig == null) {
-            cmdWsClient?.sendEvent("MUSIC_STOPPED", mapOf("reason" to reason))
-            return
-        }
-        SpeedTest.measure(songUrl, currentConfig.BACKEND_URL, currentConfig.BACKEND_BEARER, log) { downloadMbps, uploadMbps ->
-            val data = mutableMapOf<String, Any>("reason" to reason)
-            downloadMbps?.let { data["downloadMbps"] = it }
-            uploadMbps?.let { data["uploadMbps"] = it }
-            why?.let { data["why"] = it }
-            cmdWsClient?.sendEvent("MUSIC_STOPPED", data)
-        }
+    // slow_internet holds the phone's own speed that decided the stop (MusicPlayer measures it before it stops) so
+    // the website shows it next to the laptop's; a half that failed is left out of the event. why = the waits + the
+    // radios, the toast's own line
+    private fun sendMusicStopped(reason: String, why: String?, downloadMbps: Double?, uploadMbps: Double?) {
+        val data = mutableMapOf<String, Any>("reason" to reason)
+        downloadMbps?.let { data["downloadMbps"] = it }
+        uploadMbps?.let { data["uploadMbps"] = it }
+        why?.let { data["why"] = it }
+        cmdWsClient?.sendEvent("MUSIC_STOPPED", data)
     }
 
     companion object {

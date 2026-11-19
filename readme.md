@@ -632,11 +632,13 @@ SET_MIC_MUTED { isMuted } - the laptop's [Mute]: Telecom's own mute of the call'
 The browser's music site plays muted inside outreach-tool and the phone plays the same song on the headphones
 paired to it: `MusicPlayer.kt`, an Android `MediaPlayer` streaming the song's signed link. Commands over `/ws/cmd`:
 `MUSIC_PLAY { songUrl, positionSec, volumePercent, title }` / `MUSIC_SEEK` / `MUSIC_PAUSE` / `MUSIC_VOLUME { percent }`
-/ `MUSIC_STOP`; the phone reports `MUSIC_STOPPED { reason }` when it stops on its own (no start in 5 s, 3 buffering
-stalls in 60 s, an error, a service restart) and never resumes by itself. On `slow_internet` it first measures its own
-speed (`SpeedTest.kt`, up to 4 s each half): download on the song link itself, upload to the VPS's `/api/speed-test`,
-and sends `MUSIC_STOPPED { reason, downloadMbps?, uploadMbps? }` - a half that failed is left out (outreach-tool
-plan-03 task 12: speedtest.net was fine while the phone kept stopping, so the website shows the phone's own numbers).
+/ `MUSIC_STOP`; the phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
+service restart) and never resumes by itself. No start in 5 s, or 3 buffering stalls in 60 s, is only a wait: the song
+goes on while the phone measures its own speed (`SpeedTest.kt`, up to 4 s each half): download on the song link itself,
+upload to the VPS's `/api/speed-test`. Below 1 Mbit/s down or 0.5 Mbit/s up (a failed half counts as 0) it stops with
+`MUSIC_STOPPED { reason: "slow_internet", downloadMbps?, uploadMbps?, why }` - a half that failed is left out. Above
+both the song goes on, no event: on 2026-11-19 11:25 the song link's first answer took 10 s (`IMediaHTTPConnection`
+in the system log) and the same link then measured 61.8 Mbit/s - a slow first answer, not slow internet.
 
 What a call does to the song, all confirmed on the Redmi with a Bluetooth headset:
 
