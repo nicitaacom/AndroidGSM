@@ -649,10 +649,12 @@ paired to it: `MusicPlayer.kt`, an Android `MediaPlayer` streaming the song's si
 / `MUSIC_STOP`; the phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
 service restart) and never resumes by itself. No start in 5 s, or 3 buffering stalls in 60 s, is only a wait: the song
 goes on while the phone measures its own speed (`SpeedTest.kt`, up to 4 s each half): download on the song link itself,
-upload to the VPS's `/api/speed-test`. Below 1 Mbit/s down or 0.5 Mbit/s up (a failed half counts as 0) it stops with
-`MUSIC_STOPPED { reason: "slow_internet", downloadMbps?, uploadMbps?, why }` - a half that failed is left out. Above
-both the song goes on, no event: on 2026-11-19 11:25 the song link's first answer took 10 s (`IMediaHTTPConnection`
-in the system log) and the same link then measured 61.8 Mbit/s - a slow first answer, not slow internet.
+upload to the VPS's `/api/speed-test`. A measured half below 1 Mbit/s down or 0.5 Mbit/s up, or no half measured at
+all, stops it with `MUSIC_STOPPED { reason: "slow_internet", downloadMbps?, uploadMbps?, why }` - a half that failed is
+left out. A failed half alone is no slow number: the download half reads the song link, the link that kept the song
+waiting. Otherwise the song goes on, no event: on 2026-11-19 11:25 the song link's first answer took 10 s
+(`IMediaHTTPConnection` in the system log) and the same link then measured 61.8 Mbit/s; later that day the song link
+gave no download number and the upload measured 13.8 Mbit/s - a slow song server, not slow internet.
 
 What a call does to the song, all confirmed on the Redmi with a Bluetooth headset:
 

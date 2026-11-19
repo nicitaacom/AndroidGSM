@@ -15,10 +15,11 @@ import android.os.Looper
  * The slow-internet rule (his words: "if internet speed is low not allow to use this feature and use
  * internet for calls instead of music and calls"): no start within START_TIMEOUT_MS, or MAX_STALLS
  * buffering stalls within STALL_WINDOW_MS -> the phone measures its own speed (SpeedTest) while the song
- * goes on. Below MIN_DOWNLOAD_MBPS / MIN_UPLOAD_MBPS -> stop and report MUSIC_STOPPED { reason } to the
- * browser, which pauses the music site and shows the toast. Above both -> the song goes on, no toast:
- * a wait on a fast line is the song server's first answer, not slow internet (2026-11-19 11:25: the
- * song link's first answer took 10 s, the same link then measured 61.8 Mbit/s).
+ * goes on. A measured half below MIN_DOWNLOAD_MBPS / MIN_UPLOAD_MBPS, or no half measured at all -> stop and
+ * report MUSIC_STOPPED { reason } to the browser, which pauses the music site and shows the toast. Otherwise
+ * the song goes on, no toast: a wait on a fast line is the song server's first answer, not slow internet
+ * (2026-11-19 11:25: the song link's first answer took 10 s, the same link then measured 61.8 Mbit/s;
+ * later that day: the song link gave no download number at all, the upload to the VPS 13.8 Mbit/s).
  */
 class MusicPlayer(
     private val log: GsmLogger,
@@ -141,7 +142,8 @@ class MusicPlayer(
     }
 
     // A wait rule tripped (no start in 5 s, or the 3rd stall in 60 s): the song keeps going while the phone measures
-    // its own speed, the stop needs a slow number. A failed half counts as 0 - no answer from the line is no line
+    // its own speed, the stop needs a slow number. A half with no number is no slow number: the download half reads
+    // the song link itself - the link that kept the song waiting. Both halves with no number = no line at all
     @Synchronized
     private fun stopIfInternetSlow(why: String) {
         val waitedPlayer = player ?: return
@@ -156,14 +158,16 @@ class MusicPlayer(
         if (measuredPlayer === waitedPlayer) measuredPlayer = null
         // a new song, a stop or a release since the wait - the number belongs to a player that is gone
         if (player !== waitedPlayer) return
-        val isSlow = (downloadMbps ?: 0.0) < MIN_DOWNLOAD_MBPS || (uploadMbps ?: 0.0) < MIN_UPLOAD_MBPS
-        if (isSlow) {
+        val isDownloadSlow = downloadMbps != null && downloadMbps < MIN_DOWNLOAD_MBPS
+        val isUploadSlow = uploadMbps != null && uploadMbps < MIN_UPLOAD_MBPS
+        val isNoLine = downloadMbps == null && uploadMbps == null
+        if (isDownloadSlow || isUploadSlow || isNoLine) {
             stop("slow_internet", why, downloadMbps, uploadMbps)
             return
         }
         // 3 new waits before the next measure - not one SpeedTest per stall on the same song
         stallTimesMs.clear()
-        log("🎵 MusicPlayer: the phone's internet is fast (⬇️ $downloadMbps ⬆️ $uploadMbps Mbit/s) - the song goes on, no stop")
+        log("🎵 MusicPlayer: the phone's internet is fast (⬇️ ${downloadMbps ?: "not measured"} ⬆️ ${uploadMbps ?: "not measured"} Mbit/s) - the song goes on, no stop")
     }
 
     @Synchronized
