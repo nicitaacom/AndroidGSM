@@ -583,8 +583,22 @@ on the phone's side.
   Until 12.11.2026 both headsets got STREAM_VOICE_CALL. While a call is on a Bluetooth headset Android drops every
   change of that stream (AudioPolicyManager "do not change in call volume if bluetooth is connected") - the slider
   changed nothing in the headset.
-While it rings with music on, the frontend lowers the gain to its "ringing while music plays" percent and sends it
-again on the answer (useInitGSM effect 5b) - the ringback sits under the music in the headset.
+While it rings with music on, the frontend sends its "ringing while music plays" percent apart:
+SET_GAIN { playbackGain: Output vol, ringingGain } (useInitGSM effect 5b), ringingGain 1 again on the answer.
+  → a Bluetooth headset's 1 level holds the song too, so lowering it while it rang took the song down with the
+    "tyyy" (until 19.11.2026). Now, from the dial until the answer with a song on (AudioManager.isMusicActive), it is
+    the max - the song plays at the level it had between dials; the answer sets Output vol first (her voice), then
+    the voice path's step back to full
+  → no song: the headset is at Output vol from the dial on
+  → CallController.applyRingingQuieter: the dial's own sound (the network's "tyyy", later her voice) goes down in the
+    voice path - RootUtils.updateVoiceRxStep sets the mixer control "Voice Rx Gain" { step, every session, 20 ms }:
+    step = round(5 x (1 - ringingGain)), 0 = full, 5 = the quietest (the audio driver's own sum,
+    audio.primary.sdm660.so voice_set_volume -> platform_set_voice_volume). The song joins the headset's link after
+    that step, so it keeps its level
+  → the answer (STATE_ACTIVE) and the teardown set step 0 again - her first words at full level
+  → a wired headset: its voice-call stream is the voice path's own volume, so Output vol x ringingGain while it rings
+"Voice Rx Gain" has no read handler and reports its range as 0..-1, so tinymix never takes it (its range check) -
+assets/set_mixer_ctl takes all 3 values in 1 call (`set_mixer_ctl 0 'Voice Rx Gain' 0 <step> -1 20`).
 
 "Mic vol" - how loud the lead hears the operator (useGSMStore.micVol, 0..4, 100% = the phone's own level)
   → SET_GAIN { micGain } → AudioWebSocketHandler.micGain → CallController.onMicGainChanged() → applyMicGain():
@@ -646,7 +660,7 @@ What a call does to the song, all confirmed on the Redmi with a Bluetooth headse
 |---|---|---|
 | between calls | A2DP (stereo), level = the browser's "volume" percent of the phone's media volume | ordinary media playback |
 | the dial (OFFHOOK) | the song moves onto the headset's call link (mono at phone-line quality, not a bug); `liftMusicOnCallLink()` sets the music stream to max there, so 100% is as loud as the call | Android keeps a music level per output and the call link's entry sat at 10/15, 14 dB under the call |
-| the ringing | the song keeps playing; the network ringback in the headset drops to the "ringing while music plays" percent of Playback Vol (voice volume) | the browser's effect 5b, only while `isCalling && !isConnected` |
+| the ringing | the song keeps playing at its between-dials level (the headset at its max until the answer); only the network ringback drops, in the voice path ("Voice Rx Gain" step from the "ringing while music plays" percent) | the browser's effect 5b, only while `isCalling && !isConnected`; the headset's 1 level holds the song too, so lowering it took the song down as well (until 19.11.2026) |
 | the answer (Telecom STATE_ACTIVE) | `CALL_CONNECTED` → the browser's "keep music on answer at": 0 = `MUSIC_PAUSE`, N = `MUSIC_VOLUME N` | OFFHOOK is the dial, not the answer |
 | the hang-up | the browser resumes a pause it made / sends the "volume" percent again | - |
 
@@ -969,14 +983,15 @@ Confirmed: `tinymix 1689 1 1`, `tinymix 1689 On On`, `tinymix 'Incall_Music...' 
 Must use `SNDRV_CTL_IOCTL_ELEM_WRITE` directly via ioctl — reads current value, sets target slot,
 writes back. Bypasses `mixer_ctl_get_array` entirely. Source: `native/set_mixer_ctl/set_mixer_ctl.c`.
 
-**Current status: binary NOT built.** `nativeBinDir` is empty → `RootUtils.setMixerElem()` falls
-back to tinymix slot 0 only → slot 1 (VoiceMMode2) never set → injection goes to wrong voice session
-→ remote party hears nothing from browser mic.
+**Current status: built, in `app/src/main/assets/set_mixer_ctl`.** GsmService unpacks it again whenever the build's
+copy differs (AndroidGSM's files stay on the phone across `adb install -r`). Since 19.11.2026 it takes more values
+after `<elem_idx>` in 1 call - "Voice Rx Gain" needs { step, session, ramp } at once. Without it
+`RootUtils.setMixerElem()` falls back to tinymix slot 0 only.
 
-To fix permanently:
+To rebuild:
 ```bash
-NDK=/home/kali/android-sdk/ndk/27.2.12479018 ./native/set_mixer_ctl/build_arm64.sh
-# then rebuild APK
+NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh
+# then rebuild the APK: ./gradlew clean assembleDebug (an incremental build after the rename makes a 160 KB APK)
 ```
 
 ### Approaches tried and failed
@@ -1098,7 +1113,7 @@ docs/realtime-audio/
 - AudioManager mode changes in `AudioWebSocketHandler` must be gated on `!isCallActive`
 - tinycap WAV header is 44 bytes — always skip before reading PCM
 - Never call `tinymix` for 2-slot BOOL controls — use `RootUtils.setMixerElem()` (calls set_mixer_ctl)
-- To rebuild set_mixer_ctl: `NDK=/home/kali/android-sdk/ndk/27.2.12479018 ./native/set_mixer_ctl/build_arm64.sh`
+- To rebuild set_mixer_ctl: `NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh`
 - set_mixer_ctl is unpacked from assets by GsmService.onCreate() — do not hardcode /data/local/tmp paths
 - SERVICE/TEST audio modes are started only by frontend commands — never auto-start on launch
 - `SERVICE_STARTED` event uses retry loop (10s, 300ms poll) — do not remove it
