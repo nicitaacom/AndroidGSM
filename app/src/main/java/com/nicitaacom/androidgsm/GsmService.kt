@@ -37,9 +37,16 @@ class GsmService : Service() {
             audioWsHandlerRef = audioWsHandlerRef,
             onCallActiveChanged = { /* GsmService reads callController.isCallActive directly */ },
             onMicSourceReset = { MainActivity.notifyMicSource(true) },
-            log = log
+            log = log,
+            onCallAudioReset = { if (musicCallLinkLazy.isInitialized()) musicCallLink.afterCall() }
         )
     }
+    // plan-03 task 20 - a playing song stays on the headset's phone link between dials, so a dial switches nothing.
+    // Lazy: a service that never plays music holds the link of nobody
+    private val musicCallLinkLazy = lazy {
+        MusicCallLink(this, log, isCallOn = { callController.isCallActive || GsmInCallService.currentCall != null })
+    }
+    private val musicCallLink: MusicCallLink by musicCallLinkLazy
     // SEND_SMS (outreach-tool /dbr SMS blast) - lazy so a service that never sends an SMS registers no receiver
     private val smsControllerLazy = lazy { SmsController(context = this, cmdWsClient = { cmdWsClient }, log = log) }
     private val smsController: SmsController by smsControllerLazy
@@ -57,6 +64,7 @@ class GsmService : Service() {
                 if (currentConfig == null) onDone(null, null)
                 else SpeedTest.measure(songUrl, currentConfig.BACKEND_URL, currentConfig.BACKEND_BEARER, log, onDone)
             },
+            onIsPlayingChanged = { isPlaying -> musicCallLink.updIsSongPlaying(isPlaying) },
         )
     }
     private val musicPlayer: MusicPlayer by musicPlayerLazy
@@ -317,6 +325,7 @@ class GsmService : Service() {
         super.onDestroy()
         // before the cmd channel closes below, so the browser learns the music died with the service (best effort)
         if (musicPlayerLazy.isInitialized()) musicPlayer.stop("service_restart")
+        if (musicCallLinkLazy.isInitialized()) musicCallLink.release()
         try {
             audioWsHandlerRef.handler?.stopAudioCapture()
             audioWsHandlerRef.handler?.stopAudioPlayback()

@@ -1,0 +1,162 @@
+package com.nicitaacom.androidgsm
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
+
+/**
+ * outreach-tool plan-03 task 20 - the song stays on the headset's phone link (Bluetooth SCO) between dials too. At a
+ * dial the headset switched from its music link (A2DP) to its phone link: the link itself is up in ~60 ms (the
+ * HeadsetStateMachine log, 20.11.2026 11:40:13), the headset's own switch kept the song quiet for 2-3 s. A dial that
+ * finds the phone link open has nothing to switch. His pick "1" (19.11.2026) - cost: the song is mono at phone-line
+ * quality between dials as well.
+ *
+ * AudioManager.startBluetoothSco opens the link as a "virtual call" by default, and Android's HeadsetService closes a
+ * virtual call the moment a dial starts - the dial then opens its own link, the switch again. Global setting
+ * bluetooth_sco_channel_<headset address> = 1 (raw, root) makes AudioService open it with connectAudio - the same call
+ * Telecom makes at a dial, so the dial finds it open.
+ *
+ * Telecom closes the link at every hang-up (MODE_NORMAL + disconnectAudio) - the SCO broadcast and teardownCall's
+ * afterCall open it again while the song plays. During a call Telecom owns the mode and the link: nothing here touches
+ * them then.
+ */
+class MusicCallLink(
+    private val context: Context,
+    private val log: GsmLogger,
+    // a call holds the audio right now - a browser-driven one, a manual one, or a ring
+    private val isCallOn: () -> Boolean,
+) {
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    // root `settings put` blocks up to 3 s - never on the main thread, never 2 at once
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    // the song plays - the link should be open whenever no call holds the audio
+    @Volatile private var isWanted = false
+    @Volatile private var isScoConnected = false
+    // the last startBluetoothSco - the link takes a moment to come up, a 2nd start meanwhile would cancel the 1st
+    @Volatile private var scoStartedAtMs = 0L
+    private val rawModeAddresses = mutableSetOf<String>()
+    // reopens after an outside close, a headset that keeps dropping the link stops the loop
+    private val reopenTimesMs = ArrayDeque<Long>()
+
+    private val scoReceiver = object : BroadcastReceiver() {
+        override fun onReceive(receiverContext: Context, intent: Intent) {
+            val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR)
+            isScoConnected = state == AudioManager.SCO_AUDIO_STATE_CONNECTED
+            if (state != AudioManager.SCO_AUDIO_STATE_DISCONNECTED || !isWanted) return
+            // Telecom's hang-up closed it, or the headset did - open it again once the call's own reset is over
+            if (isReopenLoop()) return
+            requestOpen(0)
+        }
+    }
+
+    init {
+        context.registerReceiver(scoReceiver, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
+    }
+
+    // MusicPlayer: the song started (true) or paused / stopped (false). A new song while one plays changes nothing
+    fun updIsSongPlaying(isPlaying: Boolean) {
+        if (isWanted == isPlaying) return
+        isWanted = isPlaying
+        if (!isPlaying) executor.execute { closeLink() }
+        // the hang-up's MUSIC_PLAY comes while Telecom still holds the call for a moment - it waits for the call to go
+        else if (isCallOn()) requestOpen(0)
+        else executor.execute { openLink() }
+    }
+
+    // CallController.teardownCall, after it set MODE_NORMAL - the song goes back onto the phone link
+    fun afterCall() {
+        if (isWanted) requestOpen(0)
+    }
+
+    fun release() {
+        isWanted = false
+        executor.execute { closeLink() }
+        runCatching { context.unregisterReceiver(scoReceiver) }
+    }
+
+    // a link that closes again and again (a headset that refuses it) ends the reopening - the song plays on its
+    // music link then
+    private fun isReopenLoop(): Boolean {
+        val now = System.currentTimeMillis()
+        reopenTimesMs.addLast(now)
+        while (reopenTimesMs.isNotEmpty() && now - reopenTimesMs.first() > REOPEN_WINDOW_MS) reopenTimesMs.removeFirst()
+        if (reopenTimesMs.size <= MAX_REOPENS) return false
+        log("🎧 MusicCallLink: the phone link closed $MAX_REOPENS times in ${REOPEN_WINDOW_MS / 1000} s - the song stays on the music link")
+        return true
+    }
+
+    // the call may still be on its way out (Telecom removes it a moment after the hang-up, the phone's main thread can
+    // be busy for 2 s with the teardown) - a call still on = look again in REOPEN_DELAY_MS, up to OPEN_ATTEMPTS times
+    private fun requestOpen(attempt: Int) {
+        mainHandler.postDelayed({
+            when {
+                !isWanted -> Unit
+                isCallOn() -> if (attempt < OPEN_ATTEMPTS) requestOpen(attempt + 1)
+                else -> executor.execute { openLink() }
+            }
+        }, REOPEN_DELAY_MS)
+    }
+
+    private fun openLink() {
+        if (!isWanted || isCallOn()) return
+        val addresses = headsetAddresses()
+        if (addresses.isEmpty()) return
+        addresses.filter { it !in rawModeAddresses }.forEach { address ->
+            if (RootUtils.setScoRawMode(address)) rawModeAddresses += address
+            else log("🎧 MusicCallLink: raw mode not set for $address - a dial may switch the link again")
+        }
+        try {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val now = System.currentTimeMillis()
+            if (!isScoConnected && now - scoStartedAtMs > SCO_START_WAIT_MS) {
+                // a client count of 1 asks for no new link - stop first, so a link Telecom closed opens again
+                audioManager.stopBluetoothSco()
+                audioManager.startBluetoothSco()
+                scoStartedAtMs = now
+            }
+            audioManager.isBluetoothScoOn = true
+            log("🎧 MusicCallLink: the song is on the headset's phone link")
+        } catch (error: Exception) {
+            log("🎧 MusicCallLink: open failed - ${error.message}")
+        }
+    }
+
+    private fun closeLink() {
+        if (isCallOn()) return
+        try {
+            audioManager.isBluetoothScoOn = false
+            audioManager.stopBluetoothSco()
+            if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) audioManager.mode = AudioManager.MODE_NORMAL
+            log("🎧 MusicCallLink: the headset is back on its music link")
+        } catch (error: Exception) {
+            log("🎧 MusicCallLink: close failed - ${error.message}")
+        }
+    }
+
+    // the Bluetooth headsets connected right now - their address is the setting's key
+    private fun headsetAddresses(): Set<String> =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            .map { it.address }
+            .filter { MAC_ADDRESS_REGEX.matches(it) }
+            .toSet()
+
+    private companion object {
+        val MAC_ADDRESS_REGEX = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+        // Telecom's own reset at a hang-up (MODE_NORMAL, disconnectAudio) runs a moment after the call ends
+        const val REOPEN_DELAY_MS = 500L
+        const val REOPEN_WINDOW_MS = 30_000L
+        const val MAX_REOPENS = 5
+        // requestOpen: 1 look per REOPEN_DELAY_MS while a call is still on - ~15 s, then the next hang-up asks again
+        const val OPEN_ATTEMPTS = 30
+        // the link comes up in ~60 ms on his headset - a start this recent is still on its way
+        const val SCO_START_WAIT_MS = 2_000L
+    }
+}

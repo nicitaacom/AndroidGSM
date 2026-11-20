@@ -31,6 +31,8 @@ class MusicPlayer(
     private val radioState: () -> String,
     // SpeedTest.measure on the song link + the VPS - the phone's own ⬇️ / ⬆️ in Mbit/s, null = that half failed
     private val measureSpeed: (songUrl: String?, onDone: (downloadMbps: Double?, uploadMbps: Double?) -> Unit) -> Unit,
+    // the song started (true) or paused / stopped (false) - MusicCallLink holds the headset's phone link open meanwhile
+    private val onIsPlayingChanged: (isPlaying: Boolean) -> Unit = {},
 ) {
     private var player: MediaPlayer? = null
     private var songUrl: String? = null
@@ -82,6 +84,7 @@ class MusicPlayer(
                     }
                     prepared.setVolume(volume, volume)
                     prepared.start()
+                    onIsPlayingChanged(true)
                     dropWatcher.start()
                     log("🎵 MusicPlayer: playing \"$title\" from ${positionSec.toInt()} s at $volumePercent%")
                 }
@@ -112,6 +115,7 @@ class MusicPlayer(
         // paused before the start - nobody waits for the song, so its 5 s wait runs no SpeedTest
         cancelStartTimeout()
         try {
+            onIsPlayingChanged(false)
             val mp = player ?: return
             if (mp.isPlaying) mp.pause()
             dropWatcher.stop()
@@ -146,6 +150,7 @@ class MusicPlayer(
     @Synchronized
     fun stop(reason: String?, why: String? = null, downloadMbps: Double? = null, uploadMbps: Double? = null) {
         releasePlayer()
+        onIsPlayingChanged(false)
         if (reason == null) {
             log("🎵 MusicPlayer: stopped by the browser")
             return

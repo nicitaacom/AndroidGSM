@@ -305,4 +305,15 @@ object RootUtils {
             else Log.w(TAG, "⚠️ could not unmute $ctl (exit=$exit): $output")
         }
     }
+
+    // MusicCallLink: AudioService reads bluetooth_sco_channel_<address> at every startBluetoothSco - 1 = raw
+    // (BluetoothHeadset.connectAudio, the same call Telecom makes at a dial) instead of 0 = a virtual call, which
+    // HeadsetService closes the moment a dial starts. The address comes from AudioDeviceInfo - a MAC, nothing else
+    fun setScoRawMode(address: String): Boolean {
+        if (!Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$").matches(address)) return false
+        val (exit, output) = runSuCommand("settings put global bluetooth_sco_channel_$address 1")
+        if (exit == 0) Log.d(TAG, "✅ bluetooth_sco_channel_$address = 1 (raw)")
+        else Log.w(TAG, "⚠️ bluetooth_sco_channel_$address not set (exit=$exit): $output")
+        return exit == 0
+    }
 }

@@ -39,7 +39,9 @@ class CallController(
     private val audioWsHandlerRef: AudioWsHandlerRef,
     private val onCallActiveChanged: (Boolean) -> Unit,
     private val onMicSourceReset: () -> Unit,
-    private val log: GsmLogger
+    private val log: GsmLogger,
+    // the call's audio is back to MODE_NORMAL - MusicCallLink puts a playing song back onto the headset's phone link
+    private val onCallAudioReset: () -> Unit = {}
 ) {
     @Volatile var isCallActive: Boolean = false
         private set
@@ -344,6 +346,7 @@ class CallController(
                 restoreVoiceVolume()
                 am.isSpeakerphoneOn = false
                 am.mode = AudioManager.MODE_NORMAL
+                onCallAudioReset()
             }
         } catch (_: Exception) {}
         try {
