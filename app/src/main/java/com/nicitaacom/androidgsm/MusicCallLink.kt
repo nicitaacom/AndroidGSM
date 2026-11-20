@@ -1,5 +1,6 @@
 package com.nicitaacom.androidgsm
 
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -106,9 +107,9 @@ class MusicCallLink(
 
     private fun openLink() {
         if (!isWanted || isCallOn()) return
-        val addresses = headsetAddresses()
-        if (addresses.isEmpty()) return
-        addresses.filter { it !in rawModeAddresses }.forEach { address ->
+        // no Bluetooth headset connected right now - the song plays where it plays, nothing to hold
+        if (audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) return
+        headsetAddresses().filter { it !in rawModeAddresses }.forEach { address ->
             if (RootUtils.setScoRawMode(address)) rawModeAddresses += address
             else log("🎧 MusicCallLink: raw mode not set for $address - a dial may switch the link again")
         }
@@ -140,16 +141,24 @@ class MusicCallLink(
         }
     }
 
-    // the Bluetooth headsets connected right now - their address is the setting's key
+    // every headset paired to the phone - the setting's key is the address. AudioDeviceInfo gives the phone link a
+    // placeholder 00:00:00:00:00:00 on Android 10, so raw mode went under that key and the headset kept the virtual call.
+    // All paired ones: the next headset he pairs is covered the same way
+    @Suppress("DEPRECATION", "MissingPermission")
     private fun headsetAddresses(): Set<String> =
-        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-            .map { it.address }
-            .filter { MAC_ADDRESS_REGEX.matches(it) }
-            .toSet()
+        try {
+            BluetoothAdapter.getDefaultAdapter()?.bondedDevices.orEmpty()
+                .map { it.address }
+                .filter { MAC_ADDRESS_REGEX.matches(it) && it != PLACEHOLDER_ADDRESS }
+                .toSet()
+        } catch (error: SecurityException) {
+            log("🎧 MusicCallLink: no Bluetooth permission for the paired headsets - ${error.message}")
+            emptySet()
+        }
 
     private companion object {
         val MAC_ADDRESS_REGEX = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+        const val PLACEHOLDER_ADDRESS = "00:00:00:00:00:00"
         // Telecom's own reset at a hang-up (MODE_NORMAL, disconnectAudio) runs a moment after the call ends
         const val REOPEN_DELAY_MS = 500L
         const val REOPEN_WINDOW_MS = 30_000L

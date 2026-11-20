@@ -22,6 +22,9 @@
 
     <!-- Bluetooth permission (required for audio routing on Android 12+) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Android 11 and below: MusicCallLink reads the paired headsets' addresses (BluetoothAdapter.getBondedDevices) -
+         AudioDeviceInfo gives the phone link a placeholder 00:00:00:00:00:00 there -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
 
     <!-- Permissions for network communication -->
     <uses-permission android:name="android.permission.INTERNET" />
