@@ -41,6 +41,8 @@ class CallRecorder(
     // true from the hang-up of a recorded call until reportCall picked its file up - a call that was not recorded
     // never takes the file of the one before it
     @Volatile private var isWaitingForCallLogId = false
+    // the answer of the recorded call (start) - its call log row started before it, a later dial's row after it
+    @Volatile private var recordingStartedAtMs = 0L
     private val uploadExecutor = Executors.newSingleThreadExecutor()
 
     init {
@@ -65,6 +67,7 @@ class CallRecorder(
             val isUplinkOn = RootUtils.enableIncallUplinkCapture()
             val out = FileOutputStream(pendingPcm)
             pcmOut = out
+            recordingStartedAtMs = System.currentTimeMillis()
             handler.teeSink = out
             log("🎙 recording started (VOC_REC_UL ${if (isUplinkOn) "on" else "FAILED - her voice only"})")
         } catch (error: Exception) {
@@ -95,13 +98,33 @@ class CallRecorder(
     }
 
     // reportCall, once the call log row is known: waits for the encode, renames pending.m4a to <callLogId>.m4a -
-    // true when this call has a recording (CALL_REPORT's hasRecording)
-    fun finish(callLogId: Long): Boolean {
+    // true when this call has a recording (CALL_REPORT's hasRecording). A row that is not the recorded call (no talk
+    // time, or dialed after the answer the recording started at - the recorded call's own report never came) gets
+    // nothing: the file takes its own call's row id instead, and CALL_LOG's pendingRecordingIds hands it to the laptop
+    fun finish(row: CallLogRow): Boolean {
         if (!isWaitingForCallLogId) return false
         isWaitingForCallLogId = false
         encodeThread?.join(ENCODE_WAIT_MS)
         encodeThread = null
         if (!pendingM4a.exists()) return false
+        if (isRowOfRecording(row)) return keepAs(row.id)
+        val ownRow = runCatching {
+            CallLogReader.select(context, OWN_ROW_LOOKUP_LIMIT, recordingStartedAtMs - MAX_DIAL_BEFORE_ANSWER_MS)
+                .firstOrNull { isRowOfRecording(it) }
+        }.getOrNull()
+        if (ownRow == null) {
+            log("🎙 recording has no call log row of its own - stays pending.m4a")
+            return false
+        }
+        log("🎙 recording is not of row ${row.id} - kept for its own call")
+        keepAs(ownRow.id)
+        return false
+    }
+
+    private fun isRowOfRecording(row: CallLogRow): Boolean =
+        row.talkSec > 0 && row.startedAt <= recordingStartedAtMs + ROW_START_MARGIN_MS
+
+    private fun keepAs(callLogId: Long): Boolean {
         val file = File(dir, "$callLogId.m4a")
         val isRenamed = pendingM4a.renameTo(file)
         if (isRenamed) log("🎙 recording kept: ${file.name}")
@@ -234,6 +257,13 @@ class CallRecorder(
         // a 30-minute call encodes in a few seconds on the Redmi Note 7 - reportCall waits this long at most
         private const val ENCODE_WAIT_MS = 30_000L
         private const val PENDING_MAX_AGE_MS = 60 * 60 * 1000L
+        // finish(): the call log row's DATE is the dial, a moment before the answer the recording starts at - this much
+        // later still counts as the same call (the call log and this clock are the same phone clock)
+        private const val ROW_START_MARGIN_MS = 2_000L
+        // finish(): how far before the answer the recorded call's own row may have started (a long ring), and how
+        // many rows from there are read to find it
+        private const val MAX_DIAL_BEFORE_ANSWER_MS = 5 * 60 * 1000L
+        private const val OWN_ROW_LOOKUP_LIMIT = 50
         private const val DAY_MS = 24 * 60 * 60 * 1000L
         // a 30-minute call is ~7 MB - a slow uplink still finishes inside 2 minutes
         private const val UPLOAD_CONNECT_TIMEOUT_MS = 15_000

@@ -136,10 +136,15 @@ class CallController(
         // A ring nobody answered (she gave up, the ring timed out after [Ignore]) set up no audio, so teardownCall's
         // CALL_ENDED never comes for it - INCOMING_CALL_ENDED is the laptop's one sign that nothing rings any more.
         GsmInCallService.onCallEnded = { endedDialId ->
-            if (isCallActive || audioWsHandlerRef.handler != null) {
-                log("📴 Call removed (Telecom) — tearing down audio immediately")
-                teardownCall(endedDialId)
-            } else onIncomingCallEnded()
+            // the call's row goes to the laptop whatever the teardown does - an error there never takes the row with it
+            try {
+                if (isCallActive || audioWsHandlerRef.handler != null) {
+                    log("📴 Call removed (Telecom) — tearing down audio immediately")
+                    teardownCall(endedDialId)
+                } else onIncomingCallEnded()
+            } catch (error: Exception) {
+                log("📴 Call removed: teardown error - ${error.message}")
+            }
             reportCall()
             if (isAnswerAfterEnd) {
                 isAnswerAfterEnd = false
@@ -182,7 +187,7 @@ class CallController(
                     log("📒 CALL_REPORT skipped: no call log row within ${CALL_LOG_WAIT_MS / 1000} s")
                     return@Thread
                 }
-                val hasRecording = callRecorder.finish(row.id)
+                val hasRecording = callRecorder.finish(row)
                 cmdWsClient()?.sendEvent("CALL_REPORT", row.toMap() + ("hasRecording" to hasRecording))
                 log("📒 CALL_REPORT ${row.type} ${row.number.ifBlank { "hidden number" }} ${row.talkSec}s")
             } catch (error: SecurityException) {
