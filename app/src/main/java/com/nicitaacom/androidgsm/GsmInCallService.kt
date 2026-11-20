@@ -141,7 +141,15 @@ class GsmInCallService : InCallService() {
         lastCallAddedAtMs = System.currentTimeMillis()
         // a call that rings while another is on (call waiting) stays apart from the active one: its end must not
         // tear the active call's audio down (plan-05 task 7, edge case 5)
-        if (isRinging && currentCall != null && currentCall !== call) ringingCall = call else currentCall = call
+        if (isRinging && currentCall != null && currentCall !== call) ringingCall = call
+        else {
+            // the laptop's dial added while a ring is on (the ring came a moment before the dial): the ring stays the
+            // ringing call. Written over, the dial's end left no call ringing for the status poll - the card hid
+            // "Incoming" while the phone rang on, and ANSWER_CALL found nothing to answer
+            val ringing = currentCall?.takeIf { it !== call && it.state == Call.STATE_RINGING }
+            if (!isRinging && ringing != null) ringingCall = ringing
+            currentCall = call
+        }
         // the laptop's id of this dial (CALL_STARTED's dialId) belongs to the outgoing call Telecom adds next
         if (!isRinging) nextOutgoingDialId?.let { dialId ->
             dialIdByCall[call] = dialId
