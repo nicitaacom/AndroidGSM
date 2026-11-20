@@ -29,13 +29,22 @@ class CallSounds(private val context: Context, private val log: GsmLogger) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
 
-    /** Starts the clip and returns at once. */
+    // the end cue with a headset paired to the phone: by the hang-up Telecom has closed the headset's call link, so the
+    // call route above is the phone's own earpiece / loudspeaker. Routed like media it plays on the headset's music link
+    // (MusicPlayer's usage - no in-call media mute on it)
+    private val headsetAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+
+    /** Starts the clip and returns at once. isHeadsetRoute: routed like media, onto a headset paired to the phone. */
     @Synchronized
-    fun play(@RawRes resId: Int) {
+    fun play(@RawRes resId: Int, isHeadsetRoute: Boolean = false) {
         release()
         try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val mp = MediaPlayer.create(context, resId, attributes, am.generateAudioSessionId()) ?: run {
+            val clipAttributes = if (isHeadsetRoute) headsetAttributes else attributes
+            val mp = MediaPlayer.create(context, resId, clipAttributes, am.generateAudioSessionId()) ?: run {
                 log("🔈 CallSounds: could not create a player for res $resId")
                 return
             }

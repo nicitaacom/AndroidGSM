@@ -326,8 +326,15 @@ class CallController(
             // volume (the unmute is an idempotent safety net) and got its cue in onCallDisconnected()
             // already. Like the start cue, only for a call that actually connected — busy / no
             // answer gets no "ended" without a "started".
-            if (wasBrowserDriven) liftQuietState() else RootUtils.unmutePhoneSpeaker()
-            if (wasBrowserDriven && wasConnected) callSounds.play(R.raw.end_call)
+            // A headset paired to the phone plays every sound of the call, this cue too. By the hang-up Telecom has
+            // closed the headset's call link, so a cue on the call route came out of the phone itself, unmuted just for
+            // it. With a headset the phone stays muted, the call mode goes first and the cue is routed like media -
+            // onto the headset's music link; the earpiece + loudspeaker come back once it is over
+            val isCueOnHeadset = wasBrowserDriven && headsetName() != HEADSET_NONE
+            if (isCueOnHeadset) {
+                if (!isCallActive) am.mode = AudioManager.MODE_NORMAL
+            } else if (wasBrowserDriven) liftQuietState() else RootUtils.unmutePhoneSpeaker()
+            if (wasBrowserDriven && wasConnected) callSounds.play(R.raw.end_call, isHeadsetRoute = isCueOnHeadset)
             RootUtils.disableIncallMusicCapture()
             RootUtils.disableIncallMusicInjection()
             // a dial nobody answered ends with the dial's own sound still lowered - the next one starts at full
@@ -336,6 +343,7 @@ class CallController(
             // Every call: a manual call's cue (started in onCallDisconnected) may still be sounding
             // too, and the mode reset below would re-route it mid-clip. No-op when nothing plays.
             callSounds.awaitFinished()
+            if (isCueOnHeadset) RootUtils.unmutePhoneSpeaker()
             // the mic level the website's "Mic vol" changed goes back to the phone's own
             if (micVolStatus == MIC_VOL_CODEC) RootUtils.restoreMicVolume()
             micVolStatus = ""
