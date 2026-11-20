@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
@@ -57,8 +58,26 @@ class MusicCallLink(
         }
     }
 
+    // the headset went away mid-song - the phone gets its own earpiece + loudspeaker back; it comes back = the link again
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.none { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) return
+            executor.execute { closeLink() }
+        }
+
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (isWanted && addedDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) requestOpen(0)
+        }
+    }
+
+    // CallController.teardownCall leaves the phone muted after its end cue while this holds the link - the song on
+    // the link never reaches the phone's own earpiece / loudspeaker
+    val isHoldingLink: Boolean
+        get() = isWanted
+
     init {
         context.registerReceiver(scoReceiver, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
+        audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
     }
 
     // MusicPlayer: the song started (true) or paused / stopped (false). A new song while one plays changes nothing
@@ -80,6 +99,7 @@ class MusicCallLink(
         isWanted = false
         executor.execute { closeLink() }
         runCatching { context.unregisterReceiver(scoReceiver) }
+        runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
     }
 
     // a link that closes again and again (a headset that refuses it) ends the reopening - the song plays on its
@@ -114,6 +134,8 @@ class MusicCallLink(
             else log("🎧 MusicCallLink: raw mode not set for $address - a dial may switch the link again")
         }
         try {
+            // the link takes ~60 ms to open - in that moment the song's route is the phone itself, muted it plays nowhere
+            RootUtils.mutePhoneSpeaker()
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             val now = System.currentTimeMillis()
             if (!isScoConnected && now - scoStartedAtMs > SCO_START_WAIT_MS) {
@@ -135,6 +157,7 @@ class MusicCallLink(
             audioManager.isBluetoothScoOn = false
             audioManager.stopBluetoothSco()
             if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) audioManager.mode = AudioManager.MODE_NORMAL
+            RootUtils.unmutePhoneSpeaker()
             log("🎧 MusicCallLink: the headset is back on its music link")
         } catch (error: Exception) {
             log("🎧 MusicCallLink: close failed - ${error.message}")

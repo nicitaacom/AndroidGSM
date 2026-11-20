@@ -38,7 +38,8 @@ class GsmService : Service() {
             onCallActiveChanged = { /* GsmService reads callController.isCallActive directly */ },
             onMicSourceReset = { MainActivity.notifyMicSource(true) },
             log = log,
-            onCallAudioReset = { if (musicCallLinkLazy.isInitialized()) musicCallLink.afterCall() }
+            onCallAudioReset = { if (musicCallLinkLazy.isInitialized()) musicCallLink.afterCall() },
+            isPhoneKeptMuted = { musicCallLinkLazy.isInitialized() && musicCallLink.isHoldingLink }
         )
     }
     // plan-03 task 20 - a playing song stays on the headset's phone link between dials, so a dial switches nothing.

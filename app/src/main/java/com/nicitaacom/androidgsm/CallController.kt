@@ -41,7 +41,9 @@ class CallController(
     private val onMicSourceReset: () -> Unit,
     private val log: GsmLogger,
     // the call's audio is back to MODE_NORMAL - MusicCallLink puts a playing song back onto the headset's phone link
-    private val onCallAudioReset: () -> Unit = {}
+    private val onCallAudioReset: () -> Unit = {},
+    // MusicCallLink holds the headset's phone link for a playing song - the phone's earpiece + loudspeaker stay muted
+    private val isPhoneKeptMuted: () -> Boolean = { false }
 ) {
     @Volatile var isCallActive: Boolean = false
         private set
@@ -343,7 +345,7 @@ class CallController(
             // Every call: a manual call's cue (started in onCallDisconnected) may still be sounding
             // too, and the mode reset below would re-route it mid-clip. No-op when nothing plays.
             callSounds.awaitFinished()
-            if (isCueOnHeadset) RootUtils.unmutePhoneSpeaker()
+            if (isCueOnHeadset && !isPhoneKeptMuted()) RootUtils.unmutePhoneSpeaker()
             // the mic level the website's "Mic vol" changed goes back to the phone's own
             if (micVolStatus == MIC_VOL_CODEC) RootUtils.restoreMicVolume()
             micVolStatus = ""
