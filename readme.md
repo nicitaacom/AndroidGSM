@@ -504,6 +504,9 @@ nextPlayTime += chunkDuration
    → server: gsm:call-ended frame over the browser's /ws/audio → browser (stops playout)
    → CallController.reportCall (every call, a manual one too): polls the phone's own call log up to 3 s for the
      row started at or after Telecom added the call → CALL_REPORT { id, number, type, startedAt, talkSec }
+     onCallEnded runs it after teardownCall even when the teardown throws. CallRecorder.finish(row) names
+     pending.m4a <row id>.m4a only for a row with talk time that started before the recording did - a later
+     dial's row gets nothing, the file takes its own call's row id and CALL_LOG's pendingRecordingIds lists it
      → server: gsm:call-log-row { row } → the browser's "Recent Calls" row (her number, the talk time) - plan-05
        task 8 (gsm:call-report until 12.11.2026 - the row's own `type` replaced the frame's and no row arrived)
 ```
