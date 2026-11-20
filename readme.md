@@ -665,11 +665,11 @@ What a call does to the song, all confirmed on the Redmi with a Bluetooth headse
 
 | moment | what happens on the phone | why it is this way |
 |---|---|---|
-| between calls | A2DP (stereo), level = the browser's "volume" percent of the phone's media volume | ordinary media playback |
-| the dial (OFFHOOK) | the song moves onto the headset's call link (mono at phone-line quality, not a bug); `liftMusicOnCallLink()` sets the music stream to max there, so 100% is as loud as the call | Android keeps a music level per output and the call link's entry sat at 10/15, 14 dB under the call |
+| between calls | since 20.11.2026 (`MusicCallLink.kt`, plan-03 task 20): while the song plays, the headset's call link (SCO, mono) - `MODE_IN_COMMUNICATION` + `startBluetoothSco`, opened raw (`RootUtils.setScoRawMode`: `settings put global bluetooth_sco_channel_<headset> 1`). The song paused / stopped = back to A2DP (stereo). Level = the browser's "volume" percent | the dial switched the headset from A2DP to SCO: the link is up in ~60 ms, the headset's own switch kept the song quiet 2-3 s. A virtual-call SCO (the default) is closed by HeadsetService at a dial - raw is the same `connectAudio` Telecom calls, the dial finds it open |
+| the dial (OFFHOOK) | the song is on the call link already (was: it moved there here); `liftMusicOnCallLink()` sets the music stream to max there, so 100% is as loud as the call | Android keeps a music level per output and the call link's entry sat at 10/15, 14 dB under the call |
 | the ringing | the song keeps playing at its between-dials level (the headset at its max until the answer); only the network ringback drops, in the voice path ("Voice Rx Gain" step from the "ringing while music plays" percent) | the browser's effect 5b, only while `isCalling && !isConnected`; the headset's 1 level holds the song too, so lowering it took the song down as well (until 19.11.2026) |
 | the answer (Telecom STATE_ACTIVE) | `CALL_CONNECTED` → the browser's "keep music on answer at": 0 = `MUSIC_PAUSE`, N = `MUSIC_VOLUME N` | OFFHOOK is the dial, not the answer |
-| the hang-up | the browser resumes a pause it made / sends the "volume" percent again | - |
+| the hang-up | the browser resumes a pause it made / sends the "volume" percent again; Telecom closes the call link, `MusicCallLink` opens it again 0.5 s after the call is gone (`afterCall` from `teardownCall` + the SCO broadcast) | a call still on = it looks again every 0.5 s for 15 s; 5 closes in 30 s = the song stays on A2DP |
 
 Two things that looked like "the phone ignores the slider" and were not:
 - the player's usage: a `USAGE_MEDIA` player is muted by AudioService for the whole call (`PlaybackActivityMonitor:
