@@ -534,6 +534,8 @@ nextPlayTime += chunkDuration
 4. She rings while a call is on (call waiting): onCallAdded keeps the active call as currentCall and holds the new one
    as ringingCall; its end sends INCOMING_CALL_ENDED (never CALL_ENDED) so the active call's audio stays up.
    The active call ends first → onCallRemoved moves ringingCall into currentCall, so it ends / answers like a lone ring.
+   The laptop's dial added while a ring is on (she rang a moment before the dial): onCallAdded moves the ring into
+   ringingCall, the dial becomes currentCall - the same road, the ring stays on the laptop's card.
    [Answer] on the laptop (plan-05 task 19) → CALL_ENDED + ANSWER_CALL → isAnswerAfterEnd → once Telecom removed the
    active call, onCallEnded runs handleAnswerCall. No hold.
 ```
