@@ -41,6 +41,9 @@ class MusicCallLink(
     // the song plays - the link should be open whenever no call holds the audio
     @Volatile private var isWanted = false
     @Volatile private var isScoConnected = false
+    // the headset gave no phone link within SCO_OPEN_TIMEOUT_MS - the song stays on its music link until the song
+    // pauses or stops, nothing asks the headset again meanwhile
+    @Volatile private var isLinkRefused = false
     // the last startBluetoothSco - the link takes a moment to come up, a 2nd start meanwhile would cancel the 1st
     @Volatile private var scoStartedAtMs = 0L
     private val rawModeAddresses = mutableSetOf<String>()
@@ -51,7 +54,7 @@ class MusicCallLink(
         override fun onReceive(receiverContext: Context, intent: Intent) {
             val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR)
             isScoConnected = state == AudioManager.SCO_AUDIO_STATE_CONNECTED
-            if (state != AudioManager.SCO_AUDIO_STATE_DISCONNECTED || !isWanted) return
+            if (state != AudioManager.SCO_AUDIO_STATE_DISCONNECTED || !isWanted || isLinkRefused) return
             // Telecom's hang-up closed it, or the headset did - open it again once the call's own reset is over
             if (isReopenLoop()) return
             requestOpen(0)
@@ -66,14 +69,14 @@ class MusicCallLink(
         }
 
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (isWanted && addedDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) requestOpen(0)
+            if (isWanted && !isLinkRefused && addedDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) requestOpen(0)
         }
     }
 
     // CallController.teardownCall leaves the phone muted after its end cue while this holds the link - the song on
     // the link never reaches the phone's own earpiece / loudspeaker
     val isHoldingLink: Boolean
-        get() = isWanted
+        get() = isWanted && !isLinkRefused
 
     init {
         context.registerReceiver(scoReceiver, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
@@ -84,6 +87,9 @@ class MusicCallLink(
     fun updIsSongPlaying(isPlaying: Boolean) {
         if (isWanted == isPlaying) return
         isWanted = isPlaying
+        // a pause or a new play asks the headset again
+        isLinkRefused = false
+        mainHandler.removeCallbacks(checkLinkOpened)
         if (!isPlaying) executor.execute { closeLink() }
         // the hang-up's MUSIC_PLAY comes while Telecom still holds the call for a moment - it waits for the call to go
         else if (isCallOn()) requestOpen(0)
@@ -118,7 +124,7 @@ class MusicCallLink(
     private fun requestOpen(attempt: Int) {
         mainHandler.postDelayed({
             when {
-                !isWanted -> Unit
+                !isWanted || isLinkRefused -> Unit
                 isCallOn() -> if (attempt < OPEN_ATTEMPTS) requestOpen(attempt + 1)
                 else -> executor.execute { openLink() }
             }
@@ -146,9 +152,21 @@ class MusicCallLink(
             }
             audioManager.isBluetoothScoOn = true
             log("🎧 MusicCallLink: the song is on the headset's phone link")
+            // the song's route is the phone link now - a headset that never opens it leaves the song playing nowhere
+            mainHandler.removeCallbacks(checkLinkOpened)
+            if (!isScoConnected) mainHandler.postDelayed(checkLinkOpened, SCO_OPEN_TIMEOUT_MS)
         } catch (error: Exception) {
             log("🎧 MusicCallLink: open failed - ${error.message}")
         }
+    }
+
+    // SCO_OPEN_TIMEOUT_MS after openLink: no SCO "connected" yet = the headset refused the phone link. Its music link
+    // (A2DP) stops at the request and the phone is muted, so the song plays nowhere - it goes back onto the music link
+    private val checkLinkOpened = Runnable {
+        if (!isWanted || isScoConnected || isCallOn()) return@Runnable
+        isLinkRefused = true
+        log("🎧 MusicCallLink: the headset gave no phone link in ${SCO_OPEN_TIMEOUT_MS / 1000} s - the song stays on its music link")
+        executor.execute { closeLink() }
     }
 
     private fun closeLink() {
@@ -190,5 +208,7 @@ class MusicCallLink(
         const val OPEN_ATTEMPTS = 30
         // the link comes up in ~60 ms on his headset - a start this recent is still on its way
         const val SCO_START_WAIT_MS = 2_000L
+        // no SCO "connected" this long after the start = the headset refused the link
+        const val SCO_OPEN_TIMEOUT_MS = 3_000L
     }
 }
