@@ -4,6 +4,8 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import java.io.File
+import kotlin.math.abs
 
 /**
  * Plays the song link the browser's music panel sends (outreach-tool plan-03): the phone streams the
@@ -36,6 +38,10 @@ class MusicPlayer(
 ) {
     private var player: MediaPlayer? = null
     private var songUrl: String? = null
+    // the player holds a call recording, not a song
+    private var isRecording = false
+    // the player is ready to start - a resume before it would throw
+    private var isPrepared = false
     private val dropWatcher = BluetoothDropWatcher(log, onDrops)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stallTimesMs = ArrayDeque<Long>()
@@ -59,20 +65,28 @@ class MusicPlayer(
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
-    /** A new song or a refreshed link: the old player is dropped, the new one prepares and starts at positionSec. */
+    /**
+     * A new song or a refreshed link: the old player is dropped, the new one prepares and starts at positionSec.
+     * recordingFile = the phone's own copy of a call recording (plan-09 task 37), played instead of the link.
+     * isRecording: MusicCallLink hears nothing of a call recording - it plays on the link the headphones are on, a switch
+     * to the phone link at every play and back at every pause was 2-3 s of silence.
+     */
     @Synchronized
-    fun play(songUrl: String, positionSec: Double, volumePercent: Int, title: String) {
+    fun play(songUrl: String, positionSec: Double, volumePercent: Int, title: String, isRecording: Boolean = false, recordingFile: File? = null) {
         releasePlayer()
         this.songUrl = songUrl
+        this.isRecording = isRecording
+        isPrepared = false
         isPauseWanted = false
         volume = volumePercent.coerceIn(0, 100) / 100f
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(attributes)
-            mp.setDataSource(songUrl)
+            if (recordingFile != null) mp.setDataSource(recordingFile.path) else mp.setDataSource(songUrl)
             mp.setOnPreparedListener { prepared ->
                 synchronized(this@MusicPlayer) {
                     cancelStartTimeout()
+                    isPrepared = true
                     if (isPauseWanted) {
                         log("🎵 MusicPlayer: \"$title\" is ready - stays paused, the browser paused it before the start")
                         return@setOnPreparedListener
@@ -84,7 +98,7 @@ class MusicPlayer(
                     }
                     prepared.setVolume(volume, volume)
                     prepared.start()
-                    onIsPlayingChanged(true)
+                    if (!isRecording) onIsPlayingChanged(true)
                     dropWatcher.start()
                     log("🎵 MusicPlayer: playing \"$title\" from ${positionSec.toInt()} s at $volumePercent%")
                 }
@@ -109,13 +123,44 @@ class MusicPlayer(
         }
     }
 
+    /**
+     * MUSIC_RESUME: the player that holds this link plays on at once - no new player, no link to prepare. Another song in
+     * it, or none (a stop, a service restart), is a play from positionSec. A recording that reached its end starts over
+     * from positionSec the same way.
+     */
+    @Synchronized
+    fun resume(songUrl: String, positionSec: Double, volumePercent: Int, title: String, isRecording: Boolean, recordingFile: File?) {
+        val mp = player
+        if (mp == null || !isPrepared || this.songUrl != songUrl) {
+            play(songUrl, positionSec, volumePercent, title, isRecording, recordingFile)
+            return
+        }
+        try {
+            isPauseWanted = false
+            val positionMs = (positionSec * 1000).toInt()
+            if (abs(mp.currentPosition - positionMs) > RESUME_MAX_DRIFT_MS) {
+                seekAtMs = System.currentTimeMillis()
+                mp.seekTo(positionMs)
+            }
+            volume = volumePercent.coerceIn(0, 100) / 100f
+            mp.setVolume(volume, volume)
+            mp.start()
+            if (!isRecording) onIsPlayingChanged(true)
+            dropWatcher.start()
+            log("🎵 MusicPlayer: resumed \"$title\" at ${positionSec.toInt()} s")
+        } catch (e: IllegalStateException) {
+            log("🎵 MusicPlayer: resume failed, playing from the start of it: ${e.message}")
+            play(songUrl, positionSec, volumePercent, title, isRecording, recordingFile)
+        }
+    }
+
     @Synchronized
     fun pause() {
         isPauseWanted = true
         // paused before the start - nobody waits for the song, so its 5 s wait runs no SpeedTest
         cancelStartTimeout()
         try {
-            onIsPlayingChanged(false)
+            if (!isRecording) onIsPlayingChanged(false)
             val mp = player ?: return
             if (mp.isPlaying) mp.pause()
             dropWatcher.stop()
@@ -232,6 +277,8 @@ class MusicPlayer(
     }
 
     private companion object {
+        // a resume seeks only when the laptop is this far from the phone's own position
+        const val RESUME_MAX_DRIFT_MS = 500
         const val START_TIMEOUT_MS = 5_000L
         const val STALL_WINDOW_MS = 60_000L
         const val MAX_STALLS = 3

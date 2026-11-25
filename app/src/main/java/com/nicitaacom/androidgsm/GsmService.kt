@@ -504,15 +504,18 @@ class GsmService : Service() {
                 "UPLOAD_RECORDING" -> callController.handleUploadRecording(data)
                 "SEND_DTMF" -> callController.handleSendDtmf(data)
                 "SEND_SMS" -> smsController.handleSendSms(data)
-                "MUSIC_PLAY" -> {
+                "MUSIC_PLAY", "MUSIC_RESUME" -> {
                     val songUrl = data["songUrl"] as? String
-                    if (songUrl.isNullOrBlank()) log("MUSIC_PLAY ignored: missing songUrl")
-                    else musicPlayer.play(
-                        songUrl = songUrl,
-                        positionSec = (data["positionSec"] as? Number)?.toDouble() ?: 0.0,
-                        volumePercent = (data["volumePercent"] as? Number)?.toInt() ?: 100,
-                        title = data["title"] as? String ?: ""
-                    )
+                    val positionSec = (data["positionSec"] as? Number)?.toDouble() ?: 0.0
+                    val volumePercent = (data["volumePercent"] as? Number)?.toInt() ?: 100
+                    val title = data["title"] as? String ?: ""
+                    // a callLogId = a call recording (plan-09 task 37), the phone plays its own copy when it has one
+                    val callLogId = data["callLogId"]?.toString()
+                    val recordingFile = callLogId?.let { callController.selectPlayableRecording(it) }
+                    if (songUrl.isNullOrBlank()) log("$normalizedType ignored: missing songUrl")
+                    else if (normalizedType == "MUSIC_RESUME")
+                        musicPlayer.resume(songUrl, positionSec, volumePercent, title, callLogId != null, recordingFile)
+                    else musicPlayer.play(songUrl, positionSec, volumePercent, title, callLogId != null, recordingFile)
                 }
                 "MUSIC_PAUSE" -> musicPlayer.pause()
                 "MUSIC_SEEK" -> musicPlayer.seek((data["positionSec"] as? Number)?.toDouble() ?: 0.0)

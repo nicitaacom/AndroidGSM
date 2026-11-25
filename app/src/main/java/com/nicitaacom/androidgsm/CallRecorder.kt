@@ -41,6 +41,10 @@ class CallRecorder(
     private val dir: File
         get() = File(context.filesDir, "recordings").also { it.mkdirs() }
 
+    // the newest uploaded recordings stay on the phone, so a play in the headphones needs no download (plan-09 task 37)
+    private val playedDir: File
+        get() = File(dir, "played").also { it.mkdirs() }
+
     private enum class Capture { BOTH_VOICES, OWN_VOICE }
 
     @Volatile private var activeTake: Take? = null
@@ -214,7 +218,7 @@ class CallRecorder(
     fun deleteOlderThan(days: Int) {
         if (days <= 0) return
         val cutoffMs = System.currentTimeMillis() - days * DAY_MS
-        selectFiles()
+        (selectFiles() + playedDir.listFiles().orEmpty())
             .filter { it.lastModified() < cutoffMs }
             .forEach { file -> if (file.delete()) log("🎙 recording older than $days days deleted: ${file.name}") }
     }
@@ -225,8 +229,12 @@ class CallRecorder(
     // the recordings still on the phone (no upload yet) - CALL_LOG lists them, the website asks a link for each
     fun selectPendingIds(): List<String> = selectFiles().map { it.nameWithoutExtension }
 
+    // the phone's own copy of a recording - MUSIC_PLAY { callLogId } plays it, null = the signed link is streamed
+    fun selectPlayableFile(callLogId: String): File? =
+        listOf(File(playedDir, "$callLogId.m4a"), File(dir, "$callLogId.m4a")).firstOrNull { it.exists() }
+
     // UPLOAD_RECORDING: PUT <callLogId>.m4a to the one-time link of the user DB's private "call-recordings" bucket, the
-    // phone's copy goes on success. One upload at a time - the same id from 2 tabs uploads once, the 2nd finds no file
+    // file goes into played/ on success. One upload at a time - the same id from 2 tabs uploads once, the 2nd finds no file
     fun upload(callLogId: String, url: String, onUploaded: () -> Unit, onFailed: (String) -> Unit) {
         uploadExecutor.execute {
             val file = File(dir, "$callLogId.m4a")
@@ -249,7 +257,7 @@ class CallRecorder(
                 file.inputStream().use { input -> connection.outputStream.use { output -> input.copyTo(output) } }
                 val code = connection.responseCode
                 if (code in 200..299) {
-                    file.delete()
+                    keepPlayable(file)
                     log("🎙 recording uploaded: ${file.name}")
                     onUploaded()
                 } else {
@@ -264,6 +272,15 @@ class CallRecorder(
                 connection?.disconnect()
             }
         }
+    }
+
+    // an uploaded file leaves the pending ones (selectPendingIds) either way - moved, or gone when the move fails
+    private fun keepPlayable(file: File) {
+        if (!file.renameTo(File(playedDir, file.name))) file.delete()
+        playedDir.listFiles().orEmpty()
+            .sortedByDescending { it.lastModified() }
+            .drop(MAX_PLAYED_FILES)
+            .forEach { it.delete() }
     }
 
     private fun encodeToM4a(pcm: File, m4a: File) {
@@ -344,6 +361,8 @@ class CallRecorder(
         private const val PENDING_MAX_AGE_MS = 60 * 60 * 1000L
         // takeOf(): the call log row's DATE and Telecom's add of 1 call (the same phone clock, a beat apart)
         private const val SAME_CALL_MARGIN_MS = 5_000L
+        // ~0.4 MB each
+        private const val MAX_PLAYED_FILES = 50
         private const val DAY_MS = 24 * 60 * 60 * 1000L
         // a 30-minute call is ~7 MB - a slow uplink still finishes inside 2 minutes
         private const val UPLOAD_CONNECT_TIMEOUT_MS = 15_000
