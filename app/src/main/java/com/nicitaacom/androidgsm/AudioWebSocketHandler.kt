@@ -69,14 +69,8 @@ class AudioWebSocketHandler(
         private const val TAG = "AudioWebSocket"
         private const val SAMPLE_RATE = 16000
         private const val PLAYBACK_SAMPLE_RATE = 8000 // browser sends 8kHz for GSM uplink
-        // European ringback (ITU-T 425Hz) shifted 2 semitones down: 425 × 2^(-2/12) ≈ 379 Hz.
-        // 1s tone / 4s silence. Full cycle (tone + silence as zeroed PCM) burst-sent in one
-        // pass per cycle; browser schedules end-to-end with no gaps.
-        private const val RINGBACK_FREQ = 320.0  // ~3 semitones below EU 425Hz standard
-        private const val RINGBACK_AMPLITUDE = 0.20
-        private const val RINGBACK_TONE_MS = 1000
-        private const val RINGBACK_GAP_MS = 4000
-        private const val RINGBACK_EDGE_MS = 5
+        // a downlink sample this loud is a sound of the network (its "tyyy", a voice), not line noise
+        private const val DOWNLINK_SOUND_MIN_PEAK = 250
         @Volatile var micGain: Float = 1.0f
         @Volatile var playbackGain: Float = 0.7f
         // the website's "ringing while music plays" share while the dial rings with music on, 1 otherwise - only the
@@ -121,15 +115,15 @@ class AudioWebSocketHandler(
     // Stopped on STATE_ACTIVE (remote answers) or call end.
     fun startRingback() {
         if (ringbackJob?.isActive == true) return
-        val tone = buildRingbackTone()
+        val tone = RingbackTone.build()
         val toneSamples = tone.size
-        val chunkSamples = 320
+        val chunkSamples = RingbackTone.CHUNK_SAMPLES
         // 20ms per chunk at 16kHz (320 samples). Pacing chunks at real-time rate keeps
         // nextPlayTimeRef on the browser from advancing too far ahead — all 50 chunks sent
         // instantly caused the browser to schedule 1s of audio then sit idle for 4s, but
         // re-anchor jitter made the gap audibly shorter than intended.
         val chunkMs = (chunkSamples * 1000L / SAMPLE_RATE) // 20ms
-        log("📞 Ringback → website (${RINGBACK_FREQ}Hz, ${RINGBACK_TONE_MS}ms tone, ${RINGBACK_GAP_MS}ms gap, paced ${chunkMs}ms/chunk)")
+        log("📞 Ringback → website (${RingbackTone.FREQ_HZ}Hz, ${RingbackTone.TONE_MS}ms tone, ${RingbackTone.GAP_MS}ms gap, paced ${chunkMs}ms/chunk)")
         ringbackJob = scope.launch(Dispatchers.IO) {
             try {
                 while (isActive) {
@@ -141,7 +135,7 @@ class AudioWebSocketHandler(
                     }
                     // Gap: just wait — browser queue drains naturally, nextPlayTimeRef falls
                     // behind ctx.currentTime, and the next tone burst re-anchors cleanly.
-                    kotlinx.coroutines.delay(RINGBACK_GAP_MS.toLong())
+                    kotlinx.coroutines.delay(RingbackTone.GAP_MS.toLong())
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
             } catch (e: Exception) {
@@ -150,26 +144,31 @@ class AudioWebSocketHandler(
         }
     }
 
-    // Builds only the tone portion as PCM16 (RINGBACK_TONE_MS). Silence is NOT included —
-    // chunks are paced at 20ms/chunk (real-time), then RINGBACK_GAP_MS delay before next burst.
-    private fun buildRingbackTone(): ShortArray {
-        val toneSamples = (RINGBACK_TONE_MS * SAMPLE_RATE / 1000 / 320) * 320
-        val out = ShortArray(toneSamples)
-        val amplitude = Short.MAX_VALUE * RINGBACK_AMPLITUDE
-        val edge = (RINGBACK_EDGE_MS * SAMPLE_RATE / 1000).coerceAtLeast(1)
-        val w = 2.0 * Math.PI * RINGBACK_FREQ / SAMPLE_RATE
-        var phase = 0.0
-        for (i in 0 until toneSamples) {
-            val env = when {
-                i < edge -> i.toDouble() / edge
-                i > toneSamples - edge -> (toneSamples - i).toDouble() / edge
-                else -> 1.0
-            }
-            out[i] = (Math.sin(phase) * env * amplitude)
-                .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            phase += w; if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI
+    // RingingWatch reads the 3: when the tap brought a chunk, when a chunk held a sound, the loudest sample of the ringing
+    @Volatile var lastDownlinkChunkAtMs = 0L
+        private set
+    @Volatile var lastDownlinkSoundAtMs = 0L
+        private set
+    @Volatile var maxDownlinkPeak = 0
+        private set
+
+    fun resetDownlinkSound() {
+        lastDownlinkSoundAtMs = 0L
+        maxDownlinkPeak = 0
+    }
+
+    private fun updDownlinkSound(buffer: ByteArray, byteCount: Int) {
+        var peak = 0
+        var i = 0
+        while (i + 1 < byteCount) {
+            val sample = (buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)
+            peak = maxOf(peak, kotlin.math.abs(sample))
+            i += 2
         }
-        return out
+        val now = System.currentTimeMillis()
+        lastDownlinkChunkAtMs = now
+        if (peak > maxDownlinkPeak) maxDownlinkPeak = peak
+        if (peak >= DOWNLINK_SOUND_MIN_PEAK) lastDownlinkSoundAtMs = now
     }
 
     fun stopRingback() {
@@ -321,6 +320,7 @@ class AudioWebSocketHandler(
                 if (offset == 0) continue
 
                 teeSink?.let { sink -> runCatching { sink.write(buffer, 0, offset) } }
+                updDownlinkSound(buffer, offset)
 
                 // while the generated ringback plays, the downlink (the network's own ringback at the quiet
                 // voice volume) stays on the phone - one "tyyy" reaches the website, not two. A headset that

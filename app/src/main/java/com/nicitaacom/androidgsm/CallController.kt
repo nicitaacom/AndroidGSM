@@ -111,6 +111,16 @@ class CallController(
     // every answered call's 📶 lead side + 🌐 phone internet lines for the website's Logs box
     private val dialQualityLog = DialQualityLog(context, cmdWsClient, audioWsHandlerRef, log)
 
+    // a dial the network sends no "tyyy" for gets a generated one in the headset + its 🔈 line in the Logs box
+    private val ringingWatch = RingingWatch(
+        context,
+        audioWsHandlerRef,
+        log,
+        sendLine = { line -> cmdWsClient()?.sendEvent("DIAL_QUALITY", mapOf("line" to line)) },
+        isRingingOut = { isDialRingingOut() },
+        isHeadsetCarryingCall = { isHeadsetCarryingCall() },
+    )
+
     // the SIM the laptop dialed with - DialQualityLog reads its signal; null for a call that rang in
     @Volatile private var dialSubscriptionId: Int? = null
 
@@ -282,6 +292,7 @@ class CallController(
 
                 audioWsHandlerRef.handler?.setCallActive(true)
                 audioWsHandlerRef.handler?.startAudioCapture()
+                ringingWatch.start()
                 applyPhoneAudibility()
                 applyAudioToBrowser()
                 applyMicGain()
