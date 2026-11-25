@@ -2,6 +2,8 @@ package com.nicitaacom.androidgsm
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
@@ -196,6 +198,7 @@ class GsmInCallService : InCallService() {
         if (currentCall === call) {
             currentCall = ringingCall
             ringingCall = null
+            silenceIgnoredRing()
         }
         // Drop the last call's mute/route so the next call's screen does not open with stale
         // toggles and its first audio state is reported as the fresh route it is.
@@ -210,7 +213,29 @@ class GsmInCallService : InCallService() {
         MainActivity.log("GsmInCallService: Call detached")
     }
 
+    // a ring ignored while a call was on: Telecom plays no ringer then (a call waiting tone only), so [Ignore] had nothing
+    // to silence - the ringer starts ~0.1 s after the active call ends (25.11.2026 16:21:43, the phone vibrated on an
+    // ignored ring). Silenced again once it plays, 3 looks in case Telecom starts it late
+    private fun silenceIgnoredRing() {
+        val ignored = ignoredCall ?: return
+        for (delayMs in IGNORED_RING_SILENCE_DELAYS_MS) mainHandler.postDelayed({
+            if (ignoredCall === ignored && ignored.state == Call.STATE_RINGING) silenceRinger(this)
+        }, delayMs)
+    }
+
     companion object {
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val IGNORED_RING_SILENCE_DELAYS_MS = longArrayOf(250, 800, 2000)
+
+        // silenceRinger is open to the default dialer, this app - false = refused
+        private fun silenceRinger(context: Context): Boolean = try {
+            context.getSystemService(TelecomManager::class.java).silenceRinger()
+            true
+        } catch (error: SecurityException) {
+            MainActivity.log("❌ Ignore: silenceRinger refused - is AndroidGSM still the default dialer? $error")
+            false
+        }
+
         @Volatile private var instance: GsmInCallService? = null
         @Volatile var currentCall: Call? = null
             private set
@@ -252,15 +277,18 @@ class GsmInCallService : InCallService() {
         private fun numberOf(call: Call): String = call.details?.handle?.schemeSpecificPart ?: ""
 
         // the ring [Ignore] silenced - for Telecom it still rings (the caller keeps hearing it), for the laptop's card
-        // it is over: callStateMap leaves it out, or the card would show it again from the status poll
+        // it is over: isRinging leaves it out, or the card would show it again from the status poll
         @Volatile private var ignoredCall: Call? = null
 
-        // "idle" | "dialing" | "active" | "ringing" + the numbers - what the laptop's card has to show right now
+        // "idle" | "dialing" | "active" | "ringing" + the numbers - what the laptop's card has to show right now. An
+        // ignored ring alone on the phone is "ringing" with isRinging false: the card shows none, the laptop's auto dial
+        // waits for its end (Android dials nothing while a call rings)
         fun callStateMap(): Map<String, Any> {
             val call = currentCall?.takeIf { it !== ignoredCall }
             val ringing = ringingNow?.takeIf { it !== ignoredCall }
+            val isIgnoredRingOn = ignoredCall?.state == Call.STATE_RINGING
             val callState = when (call?.state) {
-                null, Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> "idle"
+                null, Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> if (isIgnoredRingOn) "ringing" else "idle"
                 Call.STATE_RINGING -> "ringing"
                 Call.STATE_ACTIVE, Call.STATE_HOLDING -> "active"
                 else -> "dialing"
@@ -280,16 +308,10 @@ class GsmInCallService : InCallService() {
         fun answerRingingCall(): Boolean = ringingNow?.let { it.answer(VideoProfile.STATE_AUDIO_ONLY); true } ?: false
         // [Ignore] on the laptop (IGNORE_CALL) or on CallActivity - the ringtone stops here, the call rings on for the
         // caller until she gives up or the network ends it (a reject gives her "busy" at once). For him the ring is
-        // over: a lone ring's screen closes and the laptop's card hides. silenceRinger is open to the default dialer,
-        // this app
+        // over: a lone ring's screen closes and the laptop's card hides
         fun ignoreRingingCall(context: Context): Boolean {
             val call = ringingNow ?: return false
-            try {
-                context.getSystemService(TelecomManager::class.java).silenceRinger()
-            } catch (error: SecurityException) {
-                MainActivity.log("❌ Ignore: silenceRinger refused - is AndroidGSM still the default dialer? $error")
-                return false
-            }
+            if (!silenceRinger(context)) return false
             // a waiting call next to an active one leaves the active call's screen open
             if (call === currentCall) CallActivity.notifyEnded()
             ignoredCall = call
