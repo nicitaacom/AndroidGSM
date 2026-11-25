@@ -218,13 +218,15 @@ class GsmDialer(private val context: Context, private val log: GsmLogger = { Mai
         val call = GsmInCallService.currentCall
         if (call != null) {
             try {
+                // a ring is never ended by the laptop's hang-up: a hang-up that comes a moment after the lead's own one
+                // finds the waiting ring as currentCall - rejected here, its caller heard "busy" (25.11.2026 16:11:13).
+                // The laptop has [Ignore] for a ring, it silences and never rejects
                 if (call.state == android.telecom.Call.STATE_RINGING) {
-                    call.reject(false, null)
-                    log("✅ Incoming call rejected via Call object")
-                } else {
-                    call.disconnect()
-                    log("✅ Call disconnected via Call object (state=${call.state})")
+                    log("⚠️ Hang-up skipped: the call it was for is over, the one left is a ring")
+                    return
                 }
+                call.disconnect()
+                log("✅ Call disconnected via Call object (state=${call.state})")
                 return
             } catch (e: Exception) {
                 log("⚠️ Call.disconnect() failed, falling back to TelecomManager: ${e.message}")
