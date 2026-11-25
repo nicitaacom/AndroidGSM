@@ -12,13 +12,15 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
  * plan-06 task 2 - every answered call is recorded on the phone while "record every call" is on (SET_RECORDING from
  * the website's gear menu). The way task 1 proved on hardware (07.11.2026, headset paired over Bluetooth): the tinycap
- * stream the browser gets (her voice) + VOC_REC_UL on top of it (his voice), teed into recordings/pending.pcm from the
- * answer to the hang-up, then encoded to AAC (16 kHz mono 32 kbps) as recordings/pending.m4a. reportCall renames it
- * <callLogId>.m4a once the phone's own call log row is known.
+ * stream the browser gets (her voice) + VOC_REC_UL on top of it (his voice), teed into a .pcm from the answer to the
+ * hang-up, then encoded to AAC (16 kHz mono 32 kbps). reportCall renames it <callLogId>.m4a once the phone's own call
+ * log row is known.
+ * 1 recording = 1 pair of files of its own (Take): the next answered dial never touches the one before it.
  */
 class CallRecorder(
     private val context: Context,
@@ -27,108 +29,136 @@ class CallRecorder(
     // a call is on right now - an upload waits for the line to be free
     private val isCallOn: () -> Boolean
 ) {
+    // one recorded call from its answer until its file got its call log id. addedAtMs = when Telecom added the call, the
+    // call log row's own start. error = why it has no file
+    class Take(val addedAtMs: Long, val pcm: File, val m4a: File) {
+        @Volatile var error: String? = null
+        @Volatile var encodeThread: Thread? = null
+    }
+
     private val dir: File
         get() = File(context.filesDir, "recordings").also { it.mkdirs() }
 
-    private val pendingPcm: File
-        get() = File(dir, "pending.pcm")
+    private enum class Capture { BOTH_VOICES }
 
-    private val pendingM4a: File
-        get() = File(dir, "pending.m4a")
-
+    @Volatile private var activeTake: Take? = null
+    // what is open right now - closeCapture closes exactly that
+    @Volatile private var openCapture: Capture? = null
     @Volatile private var pcmOut: FileOutputStream? = null
-    @Volatile private var encodeThread: Thread? = null
-    // true from the hang-up of a recorded call until reportCall picked its file up - a call that was not recorded
-    // never takes the file of the one before it
-    @Volatile private var isWaitingForCallLogId = false
-    // the answer of the recorded call (start) - its call log row started before it, a later dial's row after it
-    @Volatile private var recordingStartedAtMs = 0L
+    // hung up, not renamed yet - reportCall takes the one of its row
+    private val endedTakes = mutableListOf<Take>()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
 
     init {
-        // the phone restarted mid-call: a pending file without an end helps nobody
-        listOf(pendingPcm, pendingM4a)
-            .filter { it.exists() && System.currentTimeMillis() - it.lastModified() > PENDING_MAX_AGE_MS }
-            .forEach { it.delete() }
+        // the service restarted: an encoded file waits for its row again, raw audio without an end gets encoded, anything
+        // older than PENDING_MAX_AGE_MS goes
+        dir.listFiles { file -> file.name.startsWith(PENDING_PREFIX) }?.forEach { file ->
+            val addedAtMs = file.nameWithoutExtension.removePrefix(PENDING_PREFIX).toLongOrNull()
+            val isOld = System.currentTimeMillis() - file.lastModified() > PENDING_MAX_AGE_MS
+            if (addedAtMs == null || isOld) file.delete()
+            else if (file.extension == "pcm") synchronized(endedTakes) { endedTakes.add(toTake(addedAtMs).also { encode(it) }) }
+            else if (!toTake(addedAtMs).pcm.exists()) synchronized(endedTakes) { endedTakes.add(toTake(addedAtMs)) }
+        }
+        // the 1 shared file of the builds before 25.11.2026
+        listOf("pending.pcm", "pending.m4a").forEach { File(dir, it).delete() }
     }
 
-    // the answer (STATE_ACTIVE) - the switch is read here only, turning it off mid-call keeps this call recording
-    fun start() {
+    private fun toTake(addedAtMs: Long) =
+        Take(addedAtMs, File(dir, "$PENDING_PREFIX$addedAtMs.pcm"), File(dir, "$PENDING_PREFIX$addedAtMs.m4a"))
+
+    // the answer (STATE_ACTIVE) - the switch is read here only, a change mid-call keeps this call as it started
+    fun start(addedAtMs: Long) {
         if (!selectIsRecordEveryCall(context)) return
-        if (pcmOut != null) return
+        if (activeTake != null) return
+        val take = toTake(addedAtMs)
+        activeTake = take
+        try {
+            startBothVoices(take)
+        } catch (error: Exception) {
+            closeCapture()
+            take.error = "recording start failed: ${error.message}"
+        }
+        take.error?.let { log("🎙 $it") }
+    }
+
+    private fun startBothVoices(take: Take) {
         val handler = audioWsHandlerRef.handler
         if (handler == null) {
-            log("🎙 recording skipped: tinycap is not running for this call")
+            take.error = "recording skipped: tinycap is not running for this call"
             return
         }
-        try {
-            pendingPcm.delete()
-            pendingM4a.delete()
-            val isUplinkOn = RootUtils.enableIncallUplinkCapture()
-            val out = FileOutputStream(pendingPcm)
-            pcmOut = out
-            recordingStartedAtMs = System.currentTimeMillis()
-            handler.teeSink = out
-            log("🎙 recording started (VOC_REC_UL ${if (isUplinkOn) "on" else "FAILED - her voice only"})")
-        } catch (error: Exception) {
-            pcmOut = null
-            log("🎙 recording start failed: ${error.message}")
+        openCapture = Capture.BOTH_VOICES
+        val isUplinkOn = RootUtils.enableIncallUplinkCapture()
+        val out = FileOutputStream(take.pcm)
+        pcmOut = out
+        handler.teeSink = out
+        log("🎙 recording started (VOC_REC_UL ${if (isUplinkOn) "on" else "FAILED - her voice only"})")
+    }
+
+    @Synchronized
+    private fun closeCapture() {
+        if (openCapture == null) return
+        openCapture = null
+        audioWsHandlerRef.handler?.teeSink = null
+        RootUtils.disableIncallUplinkCapture()
+        val out = pcmOut
+        pcmOut = null
+        runCatching { out?.close() }
+    }
+
+    // the hang-up: the capture closes first, the AAC encode runs on its own thread
+    fun stop() {
+        val take = activeTake ?: return
+        activeTake = null
+        closeCapture()
+        if (take.error == null) encode(take)
+        synchronized(endedTakes) {
+            // one whose row never came - its file goes with the next start of the service (init)
+            endedTakes.removeAll { System.currentTimeMillis() - it.addedAtMs > PENDING_MAX_AGE_MS }
+            endedTakes.add(take)
         }
     }
 
-    // the hang-up: the tee comes off first, VOC_REC_UL closes, the AAC encode runs on its own thread
-    fun stop() {
-        val out = pcmOut ?: return
-        pcmOut = null
-        audioWsHandlerRef.handler?.teeSink = null
-        RootUtils.disableIncallUplinkCapture()
-        runCatching { out.close() }
-        isWaitingForCallLogId = true
-        encodeThread = Thread {
+    private fun encode(take: Take) {
+        take.encodeThread = Thread {
             try {
-                encodeToM4a(pendingPcm, pendingM4a)
-                log("🎙 recording encoded: ${pendingM4a.length() / 1024} KB")
+                // a capture that brought nothing must never become a file of 0 seconds
+                if (take.pcm.length() < MIN_PCM_BYTES) error("the capture brought no sound")
+                encodeToM4a(take.pcm, take.m4a)
+                log("🎙 recording encoded: ${take.m4a.length() / 1024} KB")
             } catch (error: Exception) {
-                pendingM4a.delete()
-                log("🎙 recording encode failed: ${error.message}")
+                take.m4a.delete()
+                take.error = "encode failed: ${error.message}"
+                log("🎙 recording ${take.error}")
             } finally {
-                pendingPcm.delete()
+                take.pcm.delete()
             }
         }.also { it.start() }
     }
 
-    // reportCall, once the call log row is known: waits for the encode, renames pending.m4a to <callLogId>.m4a -
-    // true when this call has a recording (CALL_REPORT's hasRecording). A row that is not the recorded call (no talk
-    // time, or dialed after the answer the recording started at - the recorded call's own report never came) gets
-    // nothing: the file takes its own call's row id instead, and CALL_LOG's pendingRecordingIds hands it to the laptop
-    fun finish(row: CallLogRow): Boolean {
-        if (!isWaitingForCallLogId) return false
-        isWaitingForCallLogId = false
-        encodeThread?.join(ENCODE_WAIT_MS)
-        encodeThread = null
-        if (!pendingM4a.exists()) return false
-        if (isRowOfRecording(row)) return keepAs(row.id)
-        val ownRow = runCatching {
-            CallLogReader.select(context, OWN_ROW_LOOKUP_LIMIT, recordingStartedAtMs - MAX_DIAL_BEFORE_ANSWER_MS)
-                .firstOrNull { isRowOfRecording(it) }
-        }.getOrNull()
-        if (ownRow == null) {
-            log("🎙 recording has no call log row of its own - stays pending.m4a")
-            return false
-        }
-        log("🎙 recording is not of row ${row.id} - kept for its own call")
-        keepAs(ownRow.id)
-        return false
+    // reportCall, once the call log row is known: the recorded call of this row (null = it was not recorded). Both start
+    // when Telecom added the call - never "the closest talk before": a file would get another call's id
+    fun takeOf(row: CallLogRow): Take? = synchronized(endedTakes) {
+        endedTakes
+            .filter { row.talkSec > 0 && abs(it.addedAtMs - row.startedAt) <= SAME_CALL_MARGIN_MS }
+            .minByOrNull { abs(it.addedAtMs - row.startedAt) }
+            ?.also { endedTakes.remove(it) }
     }
 
-    private fun isRowOfRecording(row: CallLogRow): Boolean =
-        row.talkSec > 0 && row.startedAt <= recordingStartedAtMs + ROW_START_MARGIN_MS
-
-    private fun keepAs(callLogId: Long): Boolean {
+    // waits for the encode, renames the file <callLogId>.m4a - null = it is there, else why it is not
+    fun finish(take: Take, callLogId: Long): String? {
+        take.encodeThread?.join(ENCODE_WAIT_MS)
+        take.error?.let { return it }
+        if (!take.m4a.exists()) return "the phone made no file of it"
         val file = File(dir, "$callLogId.m4a")
-        val isRenamed = pendingM4a.renameTo(file)
-        if (isRenamed) log("🎙 recording kept: ${file.name}")
-        return isRenamed
+        if (!take.m4a.renameTo(file)) return "the phone kept no file of it"
+        log("🎙 recording kept: ${file.name}")
+        return null
+    }
+
+    // GET_CALL_LOG: a recording whose own report never came (no call log row within its wait) gets its id from these rows
+    fun finishUnreported(rows: List<CallLogRow>) {
+        for (row in rows) takeOf(row)?.let { finish(it, row.id) }
     }
 
     // SET_RECORDING's recordingDeleteAfterDays: a file no upload took within N days goes too, so the phone never fills up
@@ -136,16 +166,18 @@ class CallRecorder(
     fun deleteOlderThan(days: Int) {
         if (days <= 0) return
         val cutoffMs = System.currentTimeMillis() - days * DAY_MS
-        dir.listFiles { file -> file.extension == "m4a" && file.name != pendingM4a.name && file.lastModified() < cutoffMs }
-            ?.forEach { file -> if (file.delete()) log("🎙 recording older than $days days deleted: ${file.name}") }
+        selectFiles()
+            .filter { it.lastModified() < cutoffMs }
+            .forEach { file -> if (file.delete()) log("🎙 recording older than $days days deleted: ${file.name}") }
     }
 
-    // the recordings still on the phone (no upload yet) - CALL_LOG lists them, the website asks a link for each
-    fun selectPendingIds(): List<String> =
-        dir.listFiles { file -> file.extension == "m4a" && file.name != pendingM4a.name }?.map { it.nameWithoutExtension }
-            ?: emptyList()
+    private fun selectFiles(): List<File> =
+        dir.listFiles { file -> file.extension == "m4a" && !file.name.startsWith(PENDING_PREFIX) }?.toList() ?: emptyList()
 
-    // UPLOAD_RECORDING: PUT <callLogId>.m4a to the one-time link of the user's private "call-recordings" bucket, the
+    // the recordings still on the phone (no upload yet) - CALL_LOG lists them, the website asks a link for each
+    fun selectPendingIds(): List<String> = selectFiles().map { it.nameWithoutExtension }
+
+    // UPLOAD_RECORDING: PUT <callLogId>.m4a to the one-time link of the user DB's private "call-recordings" bucket, the
     // phone's copy goes on success. One upload at a time - the same id from 2 tabs uploads once, the 2nd finds no file
     fun upload(callLogId: String, url: String, onUploaded: () -> Unit, onFailed: (String) -> Unit) {
         uploadExecutor.execute {
@@ -250,20 +282,18 @@ class CallRecorder(
     companion object {
         private const val PREFS_NAME = "androidgsm_recording"
         private const val KEY_IS_RECORD_EVERY_CALL = "isRecordEveryCall"
+        private const val PENDING_PREFIX = "pending-"
         private const val SAMPLE_RATE = 16000
         private const val BIT_RATE = 32000
         private const val READ_BYTES = 8192
+        // 0.1 s
+        private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 10
         private const val CODEC_TIMEOUT_US = 10_000L
-        // a 30-minute call encodes in a few seconds on the Redmi Note 7 - reportCall waits this long at most
+        // a 30-minute call encodes in a few seconds on the Redmi Note 7 - finish() waits this long at most
         private const val ENCODE_WAIT_MS = 30_000L
         private const val PENDING_MAX_AGE_MS = 60 * 60 * 1000L
-        // finish(): the call log row's DATE is the dial, a moment before the answer the recording starts at - this much
-        // later still counts as the same call (the call log and this clock are the same phone clock)
-        private const val ROW_START_MARGIN_MS = 2_000L
-        // finish(): how far before the answer the recorded call's own row may have started (a long ring), and how
-        // many rows from there are read to find it
-        private const val MAX_DIAL_BEFORE_ANSWER_MS = 5 * 60 * 1000L
-        private const val OWN_ROW_LOOKUP_LIMIT = 50
+        // takeOf(): the call log row's DATE and Telecom's add of 1 call (the same phone clock, a beat apart)
+        private const val SAME_CALL_MARGIN_MS = 5_000L
         private const val DAY_MS = 24 * 60 * 60 * 1000L
         // a 30-minute call is ~7 MB - a slow uplink still finishes inside 2 minutes
         private const val UPLOAD_CONNECT_TIMEOUT_MS = 15_000
@@ -272,15 +302,15 @@ class CallRecorder(
         private const val UPLOAD_FREE_LINE_WAIT_MS = 30 * 60 * 1000L
         private const val UPLOAD_FREE_LINE_POLL_MS = 1000L
 
-        // "record every call" from the website's gear menu (dialerConfig.isRecordEveryCall), kept so a phone
-        // restart does not turn it off
-        fun selectIsRecordEveryCall(context: Context): Boolean =
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_IS_RECORD_EVERY_CALL, false)
+        // "record every call" from the website's gear menu, kept so a phone restart does not turn it off
+        fun selectIsRecordEveryCall(context: Context): Boolean = prefs(context).getBoolean(KEY_IS_RECORD_EVERY_CALL, false)
 
         fun insertIsRecordEveryCall(context: Context, isRecordEveryCall: Boolean) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            prefs(context).edit {
                 putBoolean(KEY_IS_RECORD_EVERY_CALL, isRecordEveryCall)
             }
         }
+
+        private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 }

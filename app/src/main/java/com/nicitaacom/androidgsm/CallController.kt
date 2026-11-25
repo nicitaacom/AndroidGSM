@@ -7,6 +7,7 @@ import android.os.Build
 import android.telecom.Call
 import android.telecom.CallAudioState
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Mutable holder so CallController can create/null the handler across threads without
@@ -130,6 +131,7 @@ class CallController(
         GsmInCallService.onCallDisconnected = { onCallDisconnected() }
         GsmInCallService.onIncomingCall = { number -> onIncomingCall(number) }
         GsmInCallService.onIncomingCallEnded = { onIncomingCallEnded() }
+        GsmInCallService.onWaitingCallRemoved = { addedAtMs -> reportCall(addedAtMs) }
         // every Telecom change at once - the VPS keeps it, the laptop's status poll reads it (plan-09 task 8)
         GsmInCallService.onCallStateChanged = { cmdWsClient()?.sendEvent("CALL_STATE", callStateMap()) }
 
@@ -139,7 +141,7 @@ class CallController(
         // against double-run, so the later IDLE event is a harmless no-op.
         // A ring nobody answered (she gave up, the ring timed out after [Ignore]) set up no audio, so teardownCall's
         // CALL_ENDED never comes for it - INCOMING_CALL_ENDED is the laptop's one sign that nothing rings any more.
-        GsmInCallService.onCallEnded = { endedDialId ->
+        GsmInCallService.onCallEnded = { endedDialId, addedAtMs ->
             // the call's row goes to the laptop whatever the teardown does - an error there never takes the row with it
             try {
                 if (isCallActive || audioWsHandlerRef.handler != null) {
@@ -149,7 +151,7 @@ class CallController(
             } catch (error: Exception) {
                 log("📴 Call removed: teardown error - ${error.message}")
             }
-            reportCall()
+            reportCall(addedAtMs)
             if (isAnswerAfterEnd) {
                 isAnswerAfterEnd = false
                 val dialId = answerAfterEndDialId
@@ -175,25 +177,36 @@ class CallController(
         if (dialId.isNullOrBlank()) emptyMap() else mapOf("dialId" to dialId)
 
     // the row of the call that just ended, from the phone's own call log, to the laptop's "Recent Calls" (plan-05
-    // task 8) - every call, a manual one too. Android inserts the row a moment after onCallRemoved, so this polls up
-    // to 3 s for a row started at or after Telecom added the call
-    private fun reportCall() {
-        val sinceMs = GsmInCallService.lastCallAddedAtMs - CALL_LOG_START_MARGIN_MS
+    // task 8) - every call, a manual one and a missed waiting one too. Android inserts the row a moment after
+    // onCallRemoved, so this polls up to 3 s for the row that started when Telecom added this call: the closest one, never
+    // the newest - a ring in the middle of a talk is newer than the talk, and took its report (25.11.2026, row 1499 over
+    // 1500: the talk's recording was never asked for).
+    // A recorded call sends 2: at once (isRecordingPending - the laptop's row pulses), then once its file is there
+    private fun reportCall(addedAtMs: Long) {
         Thread {
             try {
                 val deadline = System.currentTimeMillis() + CALL_LOG_WAIT_MS
                 var row: CallLogRow? = null
                 while (row == null && System.currentTimeMillis() < deadline) {
-                    row = CallLogReader.select(context, 1, sinceMs).firstOrNull()
+                    row = CallLogReader.select(context, CALL_LOG_ROWS_LOOKUP, addedAtMs - CALL_LOG_START_MARGIN_MS)
+                        .filter { abs(it.startedAt - addedAtMs) <= CALL_LOG_START_MARGIN_MS }
+                        .minByOrNull { abs(it.startedAt - addedAtMs) }
                     if (row == null) Thread.sleep(300)
                 }
                 if (row == null) {
                     log("📒 CALL_REPORT skipped: no call log row within ${CALL_LOG_WAIT_MS / 1000} s")
                     return@Thread
                 }
-                val hasRecording = callRecorder.finish(row)
-                cmdWsClient()?.sendEvent("CALL_REPORT", row.toMap() + ("hasRecording" to hasRecording))
+                val take = callRecorder.takeOf(row)
+                val rowData = row.toMap()
+                cmdWsClient()?.sendEvent("CALL_REPORT", rowData + mapOf("hasRecording" to false, "isRecordingPending" to (take != null)))
                 log("📒 CALL_REPORT ${row.type} ${row.number.ifBlank { "hidden number" }} ${row.talkSec}s")
+                if (take == null) return@Thread
+                val recordingError = callRecorder.finish(take, row.id)
+                val recordingData = if (recordingError == null) mapOf("hasRecording" to true)
+                    else mapOf("hasRecording" to false, "recordingError" to recordingError)
+                cmdWsClient()?.sendEvent("CALL_REPORT", rowData + recordingData)
+                log("📒 CALL_REPORT recording of row ${row.id}: ${recordingError ?: "ready"}")
             } catch (error: SecurityException) {
                 cmdWsClient()?.sendEvent("CALL_REPORT", mapOf("error" to "Phone has no call log access"))
                 log("📒 CALL_REPORT: no READ_CALL_LOG - ${error.message}")
@@ -289,7 +302,7 @@ class CallController(
         if (!callAnsweredSent.compareAndSet(false, true)) return
         cmdWsClient()?.sendEvent("CALL_CONNECTED", dialIdData(GsmInCallService.currentDialId))
         log("📞 CALL_CONNECTED sent to backend ($source)")
-        callRecorder.start()
+        callRecorder.start(GsmInCallService.currentCallAddedAtMs)
         dialQualityLog.start(dialSubscriptionId)
     }
 
@@ -512,6 +525,7 @@ class CallController(
         Thread {
             try {
                 val rows = CallLogReader.select(context, limit)
+                callRecorder.finishUnreported(rows)
                 // the recordings no tab took at their hang-up (plan-06 3.2) - the website asks an upload link for each
                 cmdWsClient()?.sendEvent(
                     "CALL_LOG",
@@ -915,6 +929,8 @@ class CallController(
         // start may sit (the call log's DATE is the dial, Telecom's add comes a beat later)
         private const val CALL_LOG_WAIT_MS = 3000L
         private const val CALL_LOG_START_MARGIN_MS = 5000L
+        // reportCall: the rows from there on - a talk, the rings in the middle of it, the next dial
+        private const val CALL_LOG_ROWS_LOOKUP = 20
         // handleGetCallLog: the rows one GET_CALL_LOG answers with
         private const val CALL_LOG_DEFAULT_LIMIT = 50
         private const val CALL_LOG_MAX_LIMIT = 300

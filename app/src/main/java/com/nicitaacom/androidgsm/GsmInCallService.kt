@@ -140,7 +140,7 @@ class GsmInCallService : InCallService() {
         super.onCallAdded(call)
         val number = call.details?.handle?.schemeSpecificPart ?: ""
         val isRinging = call.state == Call.STATE_RINGING
-        lastCallAddedAtMs = System.currentTimeMillis()
+        addedAtByCall[call] = System.currentTimeMillis()
         // a call that rings while another is on (call waiting) stays apart from the active one: its end must not
         // tear the active call's audio down (plan-05 task 7, edge case 5)
         if (isRinging && currentCall != null && currentCall !== call) ringingCall = call
@@ -184,12 +184,16 @@ class GsmInCallService : InCallService() {
         call.unregisterCallback(callCallback)
         // the id of the call that ended, not of whichever call is current by now - CALL_ENDED names it for the laptop
         val endedDialId = dialIdByCall.remove(call)
+        // MIUI removes a call ended on the phone's own screen twice - the 2nd one has nothing left to end or report
+        val addedAtMs = addedAtByCall.remove(call) ?: return
         if (ignoredCall === call) ignoredCall = null
         // the waiting call went away (she gave up, or the network's ring timeout) - the active call is untouched
         if (ringingCall === call) {
             ringingCall = null
             onCallStateChanged?.invoke()
             onIncomingCallEnded?.invoke()
+            // its missed row goes to the laptop now, not with the next GET_CALL_LOG
+            onWaitingCallRemoved?.invoke(addedAtMs)
             MainActivity.log("GsmInCallService: the waiting call detached")
             return
         }
@@ -209,7 +213,7 @@ class GsmInCallService : InCallService() {
         // Authoritative, immediate "call ended" — tear audio down NOW instead of waiting for
         // MIUI's laggy PhoneStateListener IDLE (which left the downlink robot voice playing
         // ~10s after hang-up). See CallController.wireDialerCallbacks / teardownCall.
-        onCallEnded?.invoke(endedDialId)
+        onCallEnded?.invoke(endedDialId, addedAtMs)
         MainActivity.log("GsmInCallService: Call detached")
     }
 
@@ -245,8 +249,11 @@ class GsmInCallService : InCallService() {
         // waiting call went away; the laptop's card follows both (plan-05 task 7)
         @Volatile var onIncomingCall: ((String) -> Unit)? = null
         @Volatile var onIncomingCallEnded: (() -> Unit)? = null
-        // when Telecom added the newest call - CallController.reportCall reads the call log row from then on
-        @Volatile var lastCallAddedAtMs = 0L
+        // the waiting call's removal, with when Telecom added it
+        @Volatile var onWaitingCallRemoved: ((addedAtMs: Long) -> Unit)? = null
+        // when Telecom added each call - CallController.reportCall reads its call log row by it
+        private val addedAtByCall = java.util.concurrent.ConcurrentHashMap<Call, Long>()
+        val currentCallAddedAtMs: Long get() = currentCall?.let { addedAtByCall[it] } ?: System.currentTimeMillis()
         // ms until which the next outgoing call gets disconnected the moment Telecom adds it - set by a laptop hang-up
         // that came while this phone's own dial was still being placed (CallController.handleCallEnded)
         @Volatile private var endOutgoingCallUntilMs = 0L
@@ -337,7 +344,7 @@ class GsmInCallService : InCallService() {
         // Invoked on onCallRemoved — the fast/reliable "call ended" signal (Telecom), used to
         // trigger immediate audio teardown instead of relying on the slow MIUI IDLE callback.
         // dialId: the laptop's id of the call that ended, null for a call it did not start
-        @Volatile var onCallEnded: ((dialId: String?) -> Unit)? = null
+        @Volatile var onCallEnded: ((dialId: String?, addedAtMs: Long) -> Unit)? = null
 
         val isMuted: Boolean get() = currentAudioState?.isMuted == true
 
