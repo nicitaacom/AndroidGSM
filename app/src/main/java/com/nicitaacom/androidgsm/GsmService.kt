@@ -157,6 +157,12 @@ class GsmService : Service() {
                 log("⚠️ set_mixer_ctl not in assets — using tinymix fallback (slot 0 only)")
             }
 
+            // a ring shows on the laptop's card, the phone next to it stays still - su blocks up to 3 s, its own thread
+            Thread {
+                val isOff = runCatching { RootUtils.disableRingVibration() }.getOrDefault(false)
+                log(if (isOff) "📳 Ring vibration off" else "⚠️ Ring vibration not turned off - no root answer")
+            }.start()
+
             try {
                 config = ConfigReader.readConfig(this)
                 log("GsmService: Config loaded — ${config?.BACKEND_URL} device=${config?.DEVICE_TOKEN} bearer=${config?.BACKEND_BEARER?.take(8)}…")

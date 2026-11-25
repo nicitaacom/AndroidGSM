@@ -306,6 +306,15 @@ object RootUtils {
         }
     }
 
+    // the phone's own vibration on an incoming call: 0 = off. Only the ring's - the ringer mode, the notification and the
+    // touch vibration stay as they are (VibratorService reads the 3 apart, Android 10)
+    fun disableRingVibration(): Boolean {
+        val (exit, output) = runSuCommand("settings put system ring_vibration_intensity 0")
+        if (exit == 0) Log.d(TAG, "✅ ring_vibration_intensity = 0")
+        else Log.w(TAG, "⚠️ ring_vibration_intensity not set (exit=$exit): $output")
+        return exit == 0
+    }
+
     // MusicCallLink: AudioService reads bluetooth_sco_channel_<address> at every startBluetoothSco - 1 = raw
     // (BluetoothHeadset.connectAudio, the same call Telecom makes at a dial) instead of 0 = a virtual call, which
     // HeadsetService closes the moment a dial starts. The address comes from AudioDeviceInfo - a MAC, nothing else
