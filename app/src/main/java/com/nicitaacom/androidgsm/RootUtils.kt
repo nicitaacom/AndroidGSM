@@ -188,6 +188,22 @@ object RootUtils {
         Log.d(TAG, "✅ VOC_REC_UL slots 0+1 disabled")
     }
 
+    // His voice alone (plan-06 task 18): MultiMedia9 has a capture of its own (device 27 in /proc/asound/pcm) and its mixer
+    // its own VOC_REC_UL - MultiMedia1 goes on giving the website her voice.
+    const val OWN_VOICE_DEVICE = 27
+
+    fun enableOwnVoiceCapture(): Boolean {
+        val s0 = setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 0, 1)
+        val s1 = setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 1, 1)
+        return (s0 && s1).also { ok -> Log.d(TAG, if (ok) "✅ MultiMedia9 VOC_REC_UL on" else "❌ MultiMedia9 VOC_REC_UL: slot0=$s0 slot1=$s1") }
+    }
+
+    fun disableOwnVoiceCapture() {
+        setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 0, 0)
+        setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 1, 0)
+        Log.d(TAG, "✅ MultiMedia9 VOC_REC_UL off")
+    }
+
     fun dumpMixerControls(): String {
         val (_, output) = runSuCommand("tinymix")
         return output

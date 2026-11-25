@@ -877,6 +877,8 @@ class CallController(
     // on the real one.
     private fun onPhoneRouteChanged() {
         dialQualityLog.onRouteChanged()
+        // su blocks - its own thread
+        if (GsmInCallService.isSpeakerOn) Thread { callRecorder.onSpeakerRoute() }.start()
         if (!browserDrivenCall) return
         Thread {
             try {

@@ -538,8 +538,9 @@ class GsmService : Service() {
                     // the website's "record every call" + "delete recordings older than N days" (plan-06 tasks 5 + 7) -
                     // sent when either changes and on connect
                     val isRecordEveryCall = data["isRecordEveryCall"] as? Boolean ?: false
-                    CallRecorder.insertIsRecordEveryCall(this, isRecordEveryCall)
-                    log("🎙 Record every call: ${if (isRecordEveryCall) "on" else "off"}")
+                    val isRecordOnlyMyVoice = data["isRecordOnlyMyVoice"] as? Boolean ?: false
+                    CallRecorder.insertRecordingSwitches(this, isRecordEveryCall, isRecordOnlyMyVoice)
+                    log("🎙 Record: ${if (isRecordOnlyMyVoice) "your voice only" else if (isRecordEveryCall) "every call" else "off"}")
                     (data["recordingDeleteAfterDays"] as? Number)?.toInt()?.let { callController.deleteRecordingsOlderThan(it) }
                 }
                 "SET_MIC_SOURCE" -> {

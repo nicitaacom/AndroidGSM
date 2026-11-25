@@ -20,6 +20,8 @@ import kotlin.math.abs
  * stream the browser gets (her voice) + VOC_REC_UL on top of it (his voice), teed into a .pcm from the answer to the
  * hang-up, then encoded to AAC (16 kHz mono 32 kbps). reportCall renames it <callLogId>.m4a once the phone's own call
  * log row is known.
+ * "record only my voice" (plan-06 task 18) takes a capture of its own instead: MultiMedia9 with VOC_REC_UL alone, her
+ * voice never reaches the file.
  * 1 recording = 1 pair of files of its own (Take): the next answered dial never touches the one before it.
  */
 class CallRecorder(
@@ -39,12 +41,13 @@ class CallRecorder(
     private val dir: File
         get() = File(context.filesDir, "recordings").also { it.mkdirs() }
 
-    private enum class Capture { BOTH_VOICES }
+    private enum class Capture { BOTH_VOICES, OWN_VOICE }
 
     @Volatile private var activeTake: Take? = null
     // what is open right now - closeCapture closes exactly that
     @Volatile private var openCapture: Capture? = null
     @Volatile private var pcmOut: FileOutputStream? = null
+    @Volatile private var ownVoiceProcess: Process? = null
     // hung up, not renamed yet - reportCall takes the one of its row
     private val endedTakes = mutableListOf<Take>()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
@@ -66,14 +69,15 @@ class CallRecorder(
     private fun toTake(addedAtMs: Long) =
         Take(addedAtMs, File(dir, "$PENDING_PREFIX$addedAtMs.pcm"), File(dir, "$PENDING_PREFIX$addedAtMs.m4a"))
 
-    // the answer (STATE_ACTIVE) - the switch is read here only, a change mid-call keeps this call as it started
+    // the answer (STATE_ACTIVE) - the switches are read here only, a change mid-call keeps this call as it started
     fun start(addedAtMs: Long) {
-        if (!selectIsRecordEveryCall(context)) return
+        val isOwnVoiceOnly = selectIsRecordOnlyMyVoice(context)
+        if (!isOwnVoiceOnly && !selectIsRecordEveryCall(context)) return
         if (activeTake != null) return
         val take = toTake(addedAtMs)
         activeTake = take
         try {
-            startBothVoices(take)
+            if (isOwnVoiceOnly) startOwnVoice(take) else startBothVoices(take)
         } catch (error: Exception) {
             closeCapture()
             take.error = "recording start failed: ${error.message}"
@@ -95,12 +99,56 @@ class CallRecorder(
         log("🎙 recording started (VOC_REC_UL ${if (isUplinkOn) "on" else "FAILED - her voice only"})")
     }
 
+    // his voice alone: a tinycap of its own on MultiMedia9, its mixer holds VOC_REC_UL and nothing else. The loudspeaker
+    // plays her voice into his mic - no recording then
+    private fun startOwnVoice(take: Take) {
+        if (GsmInCallService.isSpeakerOn) {
+            take.error = "recording skipped: the phone's loudspeaker is on, the other voice would be in it"
+            return
+        }
+        openCapture = Capture.OWN_VOICE
+        if (!RootUtils.enableOwnVoiceCapture()) {
+            closeCapture()
+            take.error = "recording skipped: the phone gave no capture of your voice alone"
+            return
+        }
+        val out = FileOutputStream(take.pcm)
+        pcmOut = out
+        val process = Runtime.getRuntime().exec(arrayOf(
+            "su", "-c", "/system/bin/tinycap /proc/self/fd/1 -D 0 -d ${RootUtils.OWN_VOICE_DEVICE} -c 1 -r $SAMPLE_RATE -b 16"
+        ))
+        ownVoiceProcess = process
+        Thread {
+            runCatching {
+                val input = process.inputStream
+                // tinycap writes a WAV header before the PCM
+                var headerLeft = WAV_HEADER_BYTES
+                while (headerLeft > 0) {
+                    val skipped = input.read(ByteArray(headerLeft))
+                    if (skipped < 0) break
+                    headerLeft -= skipped
+                }
+                input.copyTo(out, READ_BYTES)
+            }
+        }.start()
+        log("🎙 recording started (your voice only, MultiMedia9)")
+    }
+
+    // the route went to the loudspeaker mid-call - what is recorded up to now stays, nothing after it
+    fun onSpeakerRoute() {
+        if (openCapture != Capture.OWN_VOICE) return
+        closeCapture()
+        log("🎙 recording stopped: the phone's loudspeaker is on, the other voice would be in it")
+    }
+
     @Synchronized
     private fun closeCapture() {
-        if (openCapture == null) return
+        val capture = openCapture ?: return
         openCapture = null
         audioWsHandlerRef.handler?.teeSink = null
-        RootUtils.disableIncallUplinkCapture()
+        ownVoiceProcess?.destroy()
+        ownVoiceProcess = null
+        if (capture == Capture.OWN_VOICE) RootUtils.disableOwnVoiceCapture() else RootUtils.disableIncallUplinkCapture()
         val out = pcmOut
         pcmOut = null
         runCatching { out?.close() }
@@ -282,10 +330,12 @@ class CallRecorder(
     companion object {
         private const val PREFS_NAME = "androidgsm_recording"
         private const val KEY_IS_RECORD_EVERY_CALL = "isRecordEveryCall"
+        private const val KEY_IS_RECORD_ONLY_MY_VOICE = "isRecordOnlyMyVoice"
         private const val PENDING_PREFIX = "pending-"
         private const val SAMPLE_RATE = 16000
         private const val BIT_RATE = 32000
         private const val READ_BYTES = 8192
+        private const val WAV_HEADER_BYTES = 44
         // 0.1 s
         private const val MIN_PCM_BYTES = SAMPLE_RATE * 2 / 10
         private const val CODEC_TIMEOUT_US = 10_000L
@@ -302,12 +352,17 @@ class CallRecorder(
         private const val UPLOAD_FREE_LINE_WAIT_MS = 30 * 60 * 1000L
         private const val UPLOAD_FREE_LINE_POLL_MS = 1000L
 
-        // "record every call" from the website's gear menu, kept so a phone restart does not turn it off
+        // the website's gear menu ("record every call", "record only my voice"), kept so a phone restart does not turn
+        // them off. With "record only my voice" on SET_RECORDING holds isRecordEveryCall false: a build that has no idea
+        // of the 2nd one records nobody, never both voices
         fun selectIsRecordEveryCall(context: Context): Boolean = prefs(context).getBoolean(KEY_IS_RECORD_EVERY_CALL, false)
 
-        fun insertIsRecordEveryCall(context: Context, isRecordEveryCall: Boolean) {
+        fun selectIsRecordOnlyMyVoice(context: Context): Boolean = prefs(context).getBoolean(KEY_IS_RECORD_ONLY_MY_VOICE, false)
+
+        fun insertRecordingSwitches(context: Context, isRecordEveryCall: Boolean, isRecordOnlyMyVoice: Boolean) {
             prefs(context).edit {
                 putBoolean(KEY_IS_RECORD_EVERY_CALL, isRecordEveryCall)
+                putBoolean(KEY_IS_RECORD_ONLY_MY_VOICE, isRecordOnlyMyVoice)
             }
         }
 
