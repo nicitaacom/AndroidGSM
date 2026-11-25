@@ -60,9 +60,12 @@ interface DeviceInfo {
 // connected with the same bearer, and 2 users with the same phone model stay apart
 const connectedDevices = new Map<string, DeviceInfo>()
 
-// Circular log buffer per bearer — last 200 lines each, available via GET /api/logs with that bearer
+// Circular log buffer per bearer — last MAX_LOG_LINES lines each, available via GET /api/logs with that bearer.
+// 10 000, not 200: a dial session adds ~30 lines a minute (4 dial-quality lines per answered dial + its events), so
+// 200 held the last ~7 minutes and a stop at 17:27 was gone by 17:44 (outreach-tool plan-09 task 23). 10 000 lines =
+// hours of dials at ~300 bytes each, ~3 MB per bearer
 const logBuffers = new Map<string, string[]>()
-const MAX_LOG_LINES = 200
+const MAX_LOG_LINES = 10_000
 
 function serverLog(bearer: string, ...args: any[]) {
   const line = `[${new Date().toISOString()}] ${args.map(a => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')}`
@@ -270,7 +273,7 @@ function deviceTokenOf(key: string, bearer: string) {
 app.get('/api/logs', (req, res) => {
   const bearer = authOk(req.headers.authorization)
   if (!bearer) return res.status(401).json({ error: 'Unauthorized' })
-  const n = Math.min(Number((req.query as any).n ?? 50), 200)
+  const n = Math.min(Number((req.query as any).n ?? 50), MAX_LOG_LINES)
   res.json({ logs: (logBuffers.get(bearer) ?? []).slice(-n) })
 })
 
@@ -767,8 +770,14 @@ wsCmd.on('connection', (ws, req) => {
           // measure is left out, the toast shows "not measured" for it
           const downloadMbps = typeof data?.downloadMbps === 'number' ? data.downloadMbps : undefined
           const uploadMbps = typeof data?.uploadMbps === 'number' ? data.uploadMbps : undefined
-          serverLog(bearer, `🎵 [ws/cmd] MUSIC_STOPPED: ${tok} (${reason}, ⬇️ ${downloadMbps ?? '-'} ⬆️ ${uploadMbps ?? '-'} Mbit/s)`)
-          forwardToBrowser(bearer, tok, 'gsm:music-stopped', { reason, downloadMbps, uploadMbps })
+          // slow_internet's waits + the phone's radios at the last one (AndroidGSM PhoneRadioState) - the toast's
+          // "Why" line; an AndroidGSM build from before 12.11.2026 sends none
+          const why = typeof data?.why === 'string' ? data.why : undefined
+          serverLog(
+            bearer,
+            `🎵 [ws/cmd] MUSIC_STOPPED: ${tok} (${reason}, ⬇️ ${downloadMbps ?? '-'} ⬆️ ${uploadMbps ?? '-'} Mbit/s)${why ? ` · ${why}` : ''}`,
+          )
+          forwardToBrowser(bearer, tok, 'gsm:music-stopped', { reason, downloadMbps, uploadMbps, why })
           break
         }
         case 'MUSIC_DROPS':

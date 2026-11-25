@@ -502,11 +502,14 @@ nextPlayTime += chunkDuration
    → AudioWebSocketHandler stops + disconnects
    → CommandWebSocketClient.sendEvent("CALL_ENDED")
    → server: gsm:call-ended frame over the browser's /ws/audio → browser (stops playout)
-   → CallController.reportCall (every call, a manual one too): polls the phone's own call log up to 3 s for the
-     row started at or after Telecom added the call → CALL_REPORT { id, number, type, startedAt, talkSec }
-     onCallEnded runs it after teardownCall even when the teardown throws. CallRecorder.finish(row) names
-     pending.m4a <row id>.m4a only for a row with talk time that started before the recording did - a later
-     dial's row gets nothing, the file takes its own call's row id and CALL_LOG's pendingRecordingIds lists it
+   → CallController.reportCall(addedAtMs) (every call, a manual one and a missed waiting one too): polls the phone's
+     own call log up to 3 s for the row closest to when Telecom added this call (5 s each side, addedAtByCall - never
+     "the newest": a ring in the middle of a talk took the talk's report, 25.11.2026) → CALL_REPORT { id, number, type,
+     startedAt, talkSec, hasRecording: false, isRecordingPending } at once
+     onCallEnded runs it after teardownCall even when the teardown throws. A recorded call has its own files
+     (CallRecorder.Take, pending-<addedAtMs>.pcm / .m4a): takeOf(row) hands it, finish renames it <row id>.m4a → 2nd
+     CALL_REPORT { ..., hasRecording: true } or { hasRecording: false, recordingError }. No row in 3 s = the next
+     GET_CALL_LOG names it (finishUnreported). MIUI removes a call ended on the phone's screen twice - 1 report
      → server: gsm:call-log-row { row } → the browser's "Recent Calls" row (her number, the talk time) - plan-05
        task 8 (gsm:call-report until 12.11.2026 - the row's own `type` replaced the frame's and no row arrived)
 ```
@@ -517,7 +520,9 @@ nextPlayTime += chunkDuration
 1. She dials the SIM → GsmInCallService.onCallAdded with Call.STATE_RINGING
    → CallController.onIncomingCall(number) → CommandWebSocketClient.sendEvent("INCOMING_CALL", { number })
    → server: gsm:incoming-call { number } to every tab of the user ("" = hidden number)
-   → the laptop's card: "Incoming · +49..." [Answer] [Decline] - on /dialer and at the bottom-right of every other page
+   → the laptop's card: "Incoming · +49..." [Ignore] [Answer] - on /dialer and at the bottom-right of every other page
+   The phone rings without vibration: GsmService.onCreate sets ring_vibration_intensity 0 (RootUtils.disableRingVibration,
+   25.11.2026)
 
 2. [Answer] on the laptop → POST /api/gsm/commands ANSWER_CALL → /ws/cmd ANSWER_CALL
    → CallController.handleAnswerCall: the pre-dial state of a browser-driven call (voice volume captured, phone quiet,
@@ -526,9 +531,12 @@ nextPlayTime += chunkDuration
    → the browser sent { type: "audio-owner" } on its socket before ANSWER_CALL, so her voice goes to that tab
    Answered on the phone itself → a manual, audible call (browserDrivenCall stays false)
 
-3. [Decline] → DECLINE_CALL → handleDeclineCall → GsmInCallService.rejectRingingCall (Call.reject)
-   → onCallRemoved → INCOMING_CALL_ENDED + CALL_REPORT type "rejected"; she gives up first or the ring times out →
-   the same road, type "missed". The ring set up no audio, so teardownCall's CALL_ENDED never comes for it.
+3. [Ignore] → IGNORE_CALL → handleIgnoreCall → the ringer goes silent here, the call rings on for the caller (never
+   Call.reject - she would hear "busy"). Ignored in the middle of a talk: silenceIgnoredRing silences it again at 250,
+   800 and 2000 ms after the talk - Telecom starts the ringer only then. A hang-up never rejects a ring either:
+   GsmDialer.endCall skips a RINGING currentCall (25.11.2026 16:11:13).
+   She gives up or the ring times out → onCallRemoved → INCOMING_CALL_ENDED + CALL_REPORT type "missed". The ring set up
+   no audio, so teardownCall's CALL_ENDED never comes for it.
    [Answer] after the ring went away → handleAnswerCall sends CALL_ENDED, the laptop drops "Answering..."
 
 4. She rings while a call is on (call waiting): onCallAdded keeps the active call as currentCall and holds the new one
@@ -630,6 +638,28 @@ Both outputs at once were the operator's double "tyyy": the headset played the n
 generated one. The stream to the website also went over the phone's 2.4 GHz Wi-Fi, the radio its Bluetooth call link
 shares - for the same reason a recording's upload waits for a free line (`CallRecorder.upload`).
 
+## A dial the network sends no "tyyy" for (outreach-tool Dialer plan-09 task 38, 25.11.2026)
+
+```
+startAudioCapture → RingingWatch.start - until the answer or the hang-up, every 0.2 s
+  AudioWebSocketHandler.lastDownlinkSoundAtMs: a sample of 250+ (of 32767) on the tinycap tap = a sound of the network
+  a headset carries the call, the tap brings chunks, 4 s to connect + 6 s with no sound, "ringing while music plays" > 0%
+    → RingbackTone.playOnce in the headset, 1 s on, 4 s off - until the network's sound
+  only once the tap heard a ringing at this share before (isTapProven_<share>) - no 2nd "tyyy" on every dial
+  the end → DIAL_QUALITY "🔈 DIAL rang 24 s · network sound none ... · own "tyyy" played 3 times · ringing share 100% · headset"
+```
+
+## Recording the operator's voice alone (outreach-tool Dialer plan-06 task 18, 25.11.2026)
+
+`SET_RECORDING { isRecordEveryCall, isRecordOnlyMyVoice }` - the website sends `isRecordEveryCall: false` with it, so a build
+from before records nobody. `CallRecorder.startOwnVoice`: `MultiMedia9 Mixer VOC_REC_UL` (slots 0 + 1) and nothing else, a
+tinycap of its own on device 27 (`RootUtils.OWN_VOICE_DEVICE`; MultiMedia4 has no capture). MultiMedia1 stays as it is for the
+website. None on the loudspeaker - it plays her voice into the mic. Measured on 3311, no headset: both voices -18 dB, this one
+-90 dB with no word of the mailbox.
+
+An uploaded recording goes into `recordings/played/` (the newest 50, `deleteOlderThan` covers them) - a play in the
+headphones reads the phone's own copy.
+
 ## The phone's own call state + dialId (outreach-tool Dialer plan-09 task 8, 12.11.2026)
 
 ```
@@ -651,7 +681,9 @@ SET_MIC_MUTED { isMuted } - the laptop's [Mute]: Telecom's own mute of the call'
 The browser's music site plays muted inside outreach-tool and the phone plays the same song on the headphones
 paired to it: `MusicPlayer.kt`, an Android `MediaPlayer` streaming the song's signed link. Commands over `/ws/cmd`:
 `MUSIC_PLAY { songUrl, positionSec, volumePercent, title }` / `MUSIC_SEEK` / `MUSIC_PAUSE` / `MUSIC_VOLUME { percent }`
-/ `MUSIC_STOP`; the phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
+/ `MUSIC_STOP` / `MUSIC_RESUME` (the player that holds this songUrl plays on at once, else a play). A `callLogId` in
+`MUSIC_PLAY` / `MUSIC_RESUME` = a call recording: the phone's own copy is played, `MusicCallLink` is not asked for the phone
+link (its switch was 2-3 s of silence, 25.11.2026). The phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
 service restart) and never resumes by itself. No start in 5 s, or 3 buffering stalls in 60 s, is only a wait: the song
 goes on while the phone measures its own speed (`SpeedTest.kt`, up to 4 s each half): download on the song link itself,
 upload to the VPS's `/api/speed-test`. A measured half below 1 Mbit/s down or 0.5 Mbit/s up, or no half measured at
@@ -947,7 +979,7 @@ Android → server:
 
 Server → Android:
 ```json
-{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|DECLINE_CALL|GET_CALL_LOG|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|MUSIC_PLAY|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
+{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
 ```
 
 ## Audio format
