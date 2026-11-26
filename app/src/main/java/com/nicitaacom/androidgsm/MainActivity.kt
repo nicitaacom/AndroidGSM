@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     // the QR from /dialer's gear menu (plan-05 task 4): its json goes to ConfigStore, then the service restarts so
-    // ConfigReader reads the scanned BACKEND_URL + BACKEND_BEARER (the userId) and /ws/cmd reconnects as that user
+    // ConfigReader reads the scanned BACKEND_URL + BACKEND_BEARER (the userId); the command WS reconnects as that user
     private val scanConfigLauncher: ActivityResultLauncher<ScanOptions> =
         registerForActivityResult(ScanContract()) { result ->
             val qrText = result.contents
@@ -168,7 +168,8 @@ class MainActivity : AppCompatActivity() {
             AudioWebSocketHandler.useBrowserMicUplink = newUseBrowser
             updateMicSourceButton(newUseBrowser)
             addLog("🎤 Mic source toggled to: ${if (newUseBrowser) "browser" else "phone"}")
-            // Notify GsmService to hot-swap injection if call is active
+            // Notify GsmService of the legacy browser/phone source flag. Direct browser PCM
+            // injection is disabled during carrier calls; Telecom selects the active mic route.
             val intent = Intent(this, GsmService::class.java).apply {
                 action = GsmService.ACTION_SET_MIC_SOURCE
                 putExtra(GsmService.EXTRA_MIC_SOURCE, if (newUseBrowser) "browser" else "phone")
@@ -257,8 +258,9 @@ class MainActivity : AppCompatActivity() {
         if (hasPhoneStatePermission()) {
             try { loadSimSelection() } catch (_: Exception) {}
         }
-        // GsmService outlives this screen: it auto-starts on boot and keeps running when the Activity
-        // is closed. A reopened Activity starts with both flags false, so pull the live mode first —
+        // GsmService outlives this screen and keeps running when the Activity is closed.
+        // BootReceiver can start it after reboot when MIUI Autostart permits. A reopened Activity
+        // starts with both flags false, so pull the live mode first —
         // otherwise the phone said "Inactive" while outreach-tool already showed "Ready" (2026-11-02).
         isServiceAudioActive = GsmService.serviceActive
         isTestAudioActive = GsmService.testActive
@@ -271,17 +273,17 @@ class MainActivity : AppCompatActivity() {
         val isError = !meetsMinAndroid || !hasInternetConnection || !hasRequiredPermissions || !hasSimAvailable
         val isActive = isServiceAudioActive || isTestAudioActive
         val text = when {
+            isTestAudioActive -> "Status: Test Active"
+            isServiceAudioActive -> "Status: Ready"
             !meetsMinAndroid -> "Status: Android 10+ required"
             !hasInternetConnection -> "Status: No Internet"
             !hasRequiredPermissions -> "Status: Waiting for permissions"
-            isTestAudioActive -> "Status: Test Active"
-            isServiceAudioActive -> "Status: Ready"
             !hasSimAvailable -> "Status: No SIM"
             else -> "Status: Inactive"
         }
         val color = when {
-            isError -> R.color.error_red
             isActive -> R.color.brand_green
+            isError -> R.color.error_red
             else -> R.color.text_secondary
         }
         statusTextView.text = text
