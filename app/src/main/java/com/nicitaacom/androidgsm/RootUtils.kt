@@ -48,27 +48,27 @@ object RootUtils {
         return process.exitValue() to (out + "\n" + err).trim()
     }
 
-    // set_mixer_ctl is in assets (GsmService unpacks it); the tinymix fallback below (slot 0 only) is for a build
-    // without it - removing the fallback without the binary = VOC_REC_DL never opens = tinycap silence = no audio.
+    // set_mixer_ctl is in assets (GsmService unpacks it); the tinymix fallback below can only write
+    // the control's default value, not an arbitrary element index. Keep it for builds without the binary.
     // To rebuild it into assets: NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh
-    private fun setMixerElem(control: String, slot: Int, value: Int): Boolean {
+    private fun setMixerElem(control: String, elementIndex: Int, value: Int): Boolean {
         return if (nativeBinDir.isNotEmpty()) {
             val bin = "$nativeBinDir/set_mixer_ctl"
-            val (exit, output) = runSuCommand("$bin 0 '$control' $slot $value")
+            val (exit, output) = runSuCommand("$bin 0 --set $elementIndex $value -- $control")
             (exit == 0).also { ok ->
-                if (ok) Log.d(TAG, "✅ set_mixer_ctl '$control'[$slot]=$value")
-                else Log.e(TAG, "❌ set_mixer_ctl '$control'[$slot]=$value failed (exit=$exit): $output")
+                if (ok) Log.d(TAG, "✅ set_mixer_ctl '$control'[$elementIndex]=$value")
+                else Log.e(TAG, "❌ set_mixer_ctl '$control'[$elementIndex]=$value failed (exit=$exit): $output")
             }
         } else {
-            // Fallback: tinymix sets only slot 0, slot 1 (VoiceMMode2) may be missed on MIUI sdm660.
-            // Build set_mixer_ctl to fix: NDK=/path/to/ndk ./native/set_mixer_ctl/build_arm64.sh
-            if (slot > 0) {
-                Log.w(TAG, "⚠️ set_mixer_ctl not available — skipping slot $slot for '$control' (tinymix fallback only handles slot 0)")
+            // Fallback: tinymix's named-control form cannot select this element index.
+            // Build the bundled helper with: NDK=/path/to/ndk ./native/set_mixer_ctl/build_arm64.sh
+            if (elementIndex > 0) {
+                Log.w(TAG, "⚠️ set_mixer_ctl not available — cannot select element $elementIndex for '$control'")
                 return true // don't fail the whole operation
             }
             val (exit, output) = runSuCommand("tinymix '$control' $value")
             (exit == 0).also { ok ->
-                if (ok) Log.d(TAG, "✅ tinymix '$control'=$value (slot 0 only)")
+                if (ok) Log.d(TAG, "✅ tinymix '$control'=$value (default element)")
                 else Log.e(TAG, "❌ tinymix '$control'=$value failed (exit=$exit): $output")
             }
         }
@@ -149,16 +149,15 @@ object RootUtils {
         }
     }
 
-    // Tap GSM call downlink into MultiMedia1 capture stream via set_mixer_ctl.
-    // 'MultiMedia1 Mixer VOC_REC_DL' is a 2-slot BOOL control (slot 0 = VoiceMMode1,
-    // slot 1 = VoiceMMode2). tinymix cannot set slot 1 on MIUI sdm660 due to a broken
-    // mixer_ctl_get_array — we use set_mixer_ctl (SNDRV_CTL_IOCTL_ELEM_WRITE) directly.
+    // Legacy phone-codec downlink tap. The HFP route sends call audio to the laptop instead;
+    // this capture path is not the source of received HFP audio. Keep the indexed mixer writes
+    // here for the phone-codec route, without relying on the old slot-1 diagnosis.
     fun enableIncallMusicCapture(): Boolean {
         val s0 = setMixerElem("MultiMedia1 Mixer VOC_REC_DL", 0, 1)
         val s1 = setMixerElem("MultiMedia1 Mixer VOC_REC_DL", 1, 1)
         return (s0 && s1).also { ok ->
-            if (ok) Log.d(TAG, "✅ VOC_REC_DL slots 0+1 enabled (GSM downlink capture open)")
-            else Log.e(TAG, "❌ VOC_REC_DL enable partial: slot0=$s0 slot1=$s1")
+            if (ok) Log.d(TAG, "✅ VOC_REC_DL elements 0+1 enabled (GSM downlink capture open)")
+            else Log.e(TAG, "❌ VOC_REC_DL enable partial: element0=$s0 element1=$s1")
         }
     }
 
@@ -166,8 +165,8 @@ object RootUtils {
         val s0 = setMixerElem("MultiMedia1 Mixer VOC_REC_DL", 0, 0)
         val s1 = setMixerElem("MultiMedia1 Mixer VOC_REC_DL", 1, 0)
         return (s0 && s1).also { ok ->
-            if (ok) Log.d(TAG, "✅ VOC_REC_DL slots 0+1 disabled")
-            else Log.e(TAG, "❌ VOC_REC_DL disable partial: slot0=$s0 slot1=$s1")
+            if (ok) Log.d(TAG, "✅ VOC_REC_DL elements 0+1 disabled")
+            else Log.e(TAG, "❌ VOC_REC_DL disable partial: element0=$s0 element1=$s1")
         }
     }
 
@@ -177,15 +176,15 @@ object RootUtils {
         val s0 = setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 0, 1)
         val s1 = setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 1, 1)
         return (s0 && s1).also { ok ->
-            if (ok) Log.d(TAG, "✅ VOC_REC_UL slots 0+1 enabled (GSM uplink capture open)")
-            else Log.e(TAG, "❌ VOC_REC_UL enable partial: slot0=$s0 slot1=$s1")
+            if (ok) Log.d(TAG, "✅ VOC_REC_UL elements 0+1 enabled (GSM uplink capture open)")
+            else Log.e(TAG, "❌ VOC_REC_UL enable partial: element0=$s0 element1=$s1")
         }
     }
 
     fun disableIncallUplinkCapture() {
         setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 0, 0)
         setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 1, 0)
-        Log.d(TAG, "✅ VOC_REC_UL slots 0+1 disabled")
+        Log.d(TAG, "✅ VOC_REC_UL elements 0+1 disabled")
     }
 
     // His voice alone (plan-06 task 18): MultiMedia9 has a capture of its own (device 27 in /proc/asound/pcm) and its mixer
@@ -195,7 +194,7 @@ object RootUtils {
     fun enableOwnVoiceCapture(): Boolean {
         val s0 = setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 0, 1)
         val s1 = setMixerElem("MultiMedia9 Mixer VOC_REC_UL", 1, 1)
-        return (s0 && s1).also { ok -> Log.d(TAG, if (ok) "✅ MultiMedia9 VOC_REC_UL on" else "❌ MultiMedia9 VOC_REC_UL: slot0=$s0 slot1=$s1") }
+        return (s0 && s1).also { ok -> Log.d(TAG, if (ok) "✅ MultiMedia9 VOC_REC_UL on" else "❌ MultiMedia9 VOC_REC_UL: element0=$s0 element1=$s1") }
     }
 
     fun disableOwnVoiceCapture() {
@@ -209,9 +208,8 @@ object RootUtils {
         return output
     }
 
-    // Route MultiMedia1 AudioTrack playback into the GSM voice uplink (TX path).
-    // 'Incall_Music Audio Mixer MultiMedia1/5' are 2-slot BOOL controls. Same MIUI tinymix
-    // bug applies — must use set_mixer_ctl for each slot separately.
+    // Legacy attempt to route MultiMedia1 AudioTrack playback into the GSM voice uplink.
+    // The live CS-call path does not use this helper; direct PCM injection is ADSP-blocked.
     fun enableIncallMusicInjection(): Boolean {
         var ok = true
         for (ctl in listOf(
@@ -242,14 +240,22 @@ object RootUtils {
     }
 
     // The codec's 5 mic volume controls (1 dB a step, 84 = 0 dB, 0..124): the phone's own mics and a wired headset's
-    // mic run through them on their way into the call. A Bluetooth headset's mic never does.
+    // mic run through them on their way into the call. A Bluetooth headset's mic never does. Read and write through
+    // set_mixer_ctl: tinymix cannot reliably run/read these named controls in the rooted MIUI shell on this phone.
     private val MIC_VOLUME_CONTROLS = (1..5).map { "DEC$it Volume" }
     private const val MIC_VOLUME_MAX_STEP = 124
     // each control's step before the website's "Mic vol" changed it - restoreMicVolume sets it back
     private val micVolumeStepsBefore = mutableMapOf<String, Int>()
 
-    // "DEC1 Volume: 84 (range 0->124)" -> 84; null = this phone has no such control
+    // "VALUE: 84 (numid=..., count=1)" -> 84; null = this phone has no such control
     private fun selectMixerStep(control: String): Int? {
+        if (nativeBinDir.isNotEmpty()) {
+            val (exit, output) = runSuCommand("$nativeBinDir/set_mixer_ctl 0 '$control' --get")
+            if (exit == 0) {
+                return Regex("""VALUE:\s*(-?\d+)""").find(output)?.groupValues?.get(1)?.toIntOrNull()
+            }
+            Log.w(TAG, "⚠️ could not read '$control' through set_mixer_ctl: $output")
+        }
         val (_, output) = runSuCommand("tinymix '$control'")
         return Regex(""":\s*(-?\d+)""").find(output)?.groupValues?.get(1)?.toIntOrNull()
     }
@@ -264,9 +270,7 @@ object RootUtils {
             val stepBefore = micVolumeStepsBefore[control] ?: selectMixerStep(control) ?: continue
             micVolumeStepsBefore[control] = stepBefore
             val step = (stepBefore + gainDb).coerceIn(0, MIC_VOLUME_MAX_STEP)
-            val (exit, output) = runSuCommand("tinymix '$control' $step")
-            if (exit == 0) isApplied = true
-            else Log.w(TAG, "⚠️ could not set $control to $step (exit=$exit): $output")
+            if (setMixerElem(control, 0, step)) isApplied = true
         }
         return isApplied
     }
@@ -274,7 +278,7 @@ object RootUtils {
     // the call ended - every mic volume control goes back to the step the phone itself set
     @Synchronized
     fun restoreMicVolume() {
-        for ((control, step) in micVolumeStepsBefore) runSuCommand("tinymix '$control' $step")
+        for ((control, step) in micVolumeStepsBefore) setMixerElem(control, 0, step)
         micVolumeStepsBefore.clear()
     }
 
@@ -289,7 +293,7 @@ object RootUtils {
         }
         val safeStep = step.coerceIn(0, VOICE_RX_MAX_STEP)
         val (exit, output) = runSuCommand(
-            "$nativeBinDir/set_mixer_ctl 0 'Voice Rx Gain' 0 $safeStep $ALL_VOICE_SESSIONS $VOICE_RX_RAMP_MS"
+            "$nativeBinDir/set_mixer_ctl 0 --set 0 $safeStep $ALL_VOICE_SESSIONS $VOICE_RX_RAMP_MS -- Voice Rx Gain"
         )
         return (exit == 0).also { ok ->
             if (ok) Log.d(TAG, "✅ Voice Rx Gain step $safeStep")

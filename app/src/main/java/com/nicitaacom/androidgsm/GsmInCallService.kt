@@ -31,21 +31,11 @@ class GsmInCallService : InCallService() {
                     // never fires on MIUI for some numbers, e.g. service numbers like 3311) -
                     // STATE_ACTIVE from the Telecom Call object is the one "remote answered" signal;
                     // CallController sends CALL_CONNECTED to the browser from it.
+                    // On this CS-call path, a connected HFP device is the supported external mic
+                    // route. Prefer it so a paired laptop/headset supplies the call mic instead of
+                    // silently falling back to the phone mic. Telecom owns the HFP/SCO transport.
+                    routeToBluetoothIfAvailable()
                     onCallActive?.invoke()
-                    // ⛔ DISABLED — routeToBluetoothIfAvailable() ends the downlink to the browser.
-                    // STATE_ACTIVE fires shortly AFTER OFFHOOK (already confirmed elsewhere in this
-                    // file as lagging on this MIUI build). By the time it fires, onCallConnected()
-                    // has already opened VOC_REC_DL and started tinycap against the EARPIECE route.
-                    // Switching CallAudioState to BLUETOOTH moves the whole call onto the SCO/HFP
-                    // link, off the on-chip codec's EARPIECE voice path that VOC_REC_DL taps — so
-                    // tinycap keeps running but captures only silence from then on. Symptom: browser
-                    // hears ~2-3s of real downlink audio (the OFFHOOK window) then silence, even
-                    // though the call itself stays live. Hearing the remote party matters more than
-                    // BT-uplink quality — the operator needs the downlink to run the call at all.
-                    // Hardware mic (MIC: PHONE) already works fine as uplink without BT. Re-enable
-                    // only after confirming VOC_REC_DL still captures over a live BT SCO route on
-                    // real hardware.
-                    // routeToBluetoothIfAvailable()
                 }
                 // "Call ended" cue — CallController owns both clips (see its callSounds): a
                 // browser-driven call is muted at this point, so the controller plays the cue in
@@ -101,8 +91,9 @@ class GsmInCallService : InCallService() {
         val state = callAudioState
         val route = when {
             on -> CallAudioState.ROUTE_SPEAKER
-            // Leaving the loudspeaker: a plugged-in wired headset (Telecom then offers no earpiece),
-            // else the earpiece. Never BLUETOOTH here — see the disabled BT notes above.
+            // Keep the selected external mic when leaving speaker mode.
+            state != null && (state.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0 ->
+                CallAudioState.ROUTE_BLUETOOTH
             state != null && (state.supportedRouteMask and CallAudioState.ROUTE_WIRED_HEADSET) != 0 ->
                 CallAudioState.ROUTE_WIRED_HEADSET
             else -> CallAudioState.ROUTE_EARPIECE
@@ -124,16 +115,6 @@ class GsmInCallService : InCallService() {
         // it, over any mute set before the dial. This also covers a route change made elsewhere
         // (wired headset plugged in mid-call).
         if (previous?.route != audioState.route) onAudioRouteChanged?.invoke()
-        // ⛔ DISABLED — same reason as routeToBluetoothIfAvailable() above: forcing the route to
-        // BLUETOOTH moves the call off the EARPIECE path that VOC_REC_DL/tinycap taps, so the
-        // browser downlink goes to silence. Left inert (not deleted) so it is easy to compare
-        // against once VOC_REC_DL-over-BT-SCO is confirmed working on real hardware.
-        // if (audioState.route == CallAudioState.ROUTE_BLUETOOTH) return
-        // val btAvailable = (audioState.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
-        // if (currentCall?.state == Call.STATE_ACTIVE && btAvailable) {
-        //     setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
-        //     MainActivity.log("🎧 BT headset available mid-call — routing call audio to it")
-        // }
     }
 
     override fun onCallAdded(call: Call) {

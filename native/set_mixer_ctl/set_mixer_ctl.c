@@ -1,9 +1,10 @@
 /*
- * set_mixer_ctl — set individual BOOL/INTEGER elements of an ALSA mixer control
- * by element index, bypassing mixer_ctl_get_array (broken on some MIUI tinyalsa).
+ * set_mixer_ctl — read/write ALSA mixer controls directly through control ioctls.
  *
- * Usage: set_mixer_ctl <card> <control_name> <elem_idx> <value> [<value> ...]
- *   e.g. set_mixer_ctl 0 "Incall_Music Audio Mixer MultiMedia1" 1 1
+ * Usage: set_mixer_ctl <card> --get <control_name...>
+ *        set_mixer_ctl <card> --set <elem_idx> <value...> -- <control_name...>
+ *        set_mixer_ctl <card> <control_name> <elem_idx> <value> [<value> ...] (legacy)
+ *   e.g. set_mixer_ctl 0 --set 1 1 -- Incall_Music Audio Mixer MultiMedia1
  * More values fill elem_idx, elem_idx + 1, ... in ONE ioctl: "Voice Rx Gain" takes { step, session id, ramp ms } at
  * once - it has no read handler, so 3 calls of 1 value each would send 2 zeros along every time.
  *   e.g. set_mixer_ctl 0 "Voice Rx Gain" 0 3 -1 100
@@ -55,16 +56,77 @@ static int find_numid(int fd, const char *name,
     free(ids); return -1;
 }
 
+static int join_words(char *dst, size_t dst_size, char *argv[], int first, int end)
+{
+    size_t used = 0;
+    if (dst_size == 0 || first >= end) return -1;
+    dst[0] = '\0';
+    for (int i = first; i < end; i++) {
+        size_t part_len = strlen(argv[i]);
+        size_t separator_len = used ? 1 : 0;
+        if (used + separator_len + part_len >= dst_size) return -1;
+        if (separator_len) dst[used++] = ' ';
+        memcpy(dst + used, argv[i], part_len);
+        used += part_len;
+        dst[used] = '\0';
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
-    if (argc < 5) {
-        fprintf(stderr, "Usage: %s <card> <ctrl_name> <elem_idx> <value> [<value> ...]\n", argv[0]);
+    int get_prefix = argc >= 4 && strcmp(argv[2], "--get") == 0;
+    int get_suffix = argc >= 4 && strcmp(argv[argc - 1], "--get") == 0;
+    int get_only = get_prefix || get_suffix;
+    int explicit_set = argc >= 7 && strcmp(argv[2], "--set") == 0;
+    int separator = -1;
+    int valueStart = 4;
+    unsigned int idx = 0;
+    unsigned int valueCount = 0;
+    char name_buffer[256];
+    const char *name = NULL;
+
+    if (get_prefix) {
+        if (join_words(name_buffer, sizeof(name_buffer), argv, 3, argc) < 0) {
+            fprintf(stderr, "missing or oversized control name\n");
+            return 1;
+        }
+        name = name_buffer;
+    } else if (get_suffix) {
+        if (join_words(name_buffer, sizeof(name_buffer), argv, 2, argc - 1) < 0) {
+            fprintf(stderr, "missing or oversized control name\n");
+            return 1;
+        }
+        name = name_buffer;
+    } else if (explicit_set) {
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--") == 0) { separator = i; break; }
+        }
+        if (separator <= 4 || join_words(name_buffer, sizeof(name_buffer), argv,
+                                         separator + 1, argc) < 0) {
+            fprintf(stderr, "Usage: %s <card> --set <elem_idx> <value...> -- <control_name...>\n", argv[0]);
+            return 1;
+        }
+        name = name_buffer;
+        idx = (unsigned int)atoi(argv[3]);
+        valueCount = (unsigned int)(separator - 4);
+    } else {
+        if (argc < 5) {
+            fprintf(stderr, "Usage: %s <card> --get <control_name...>\n"
+                            "       %s <card> --set <elem_idx> <value...> -- <control_name...>\n"
+                            "       %s <card> <control_name> <elem_idx> <value> [<value> ...]\n",
+                    argv[0], argv[0], argv[0]);
+            return 1;
+        }
+        name = argv[2];
+        idx = (unsigned int)atoi(argv[3]);
+        valueCount = (unsigned int)(argc - 4);
+    }
+    if (!get_only && valueCount == 0) {
+        fprintf(stderr, "no values to write\n");
         return 1;
     }
     int card = atoi(argv[1]);
-    const char *name = argv[2];
-    unsigned int idx = (unsigned int)atoi(argv[3]);
-    unsigned int valueCount = (unsigned int)(argc - 4);
 
     char path[64];
     snprintf(path, sizeof(path), "/dev/snd/controlC%d", card);
@@ -74,6 +136,21 @@ int main(int argc, char *argv[])
 
     unsigned int numid = 0, count = 0;
     if (find_numid(fd, name, &numid, &count) < 0) { close(fd); return 1; }
+
+    if (get_only) {
+        struct snd_ctl_elem_value val;
+        memset(&val, 0, sizeof(val));
+        val.id.numid = numid;
+        if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_READ, &val) < 0) {
+            fprintf(stderr, "READ '%s': %s\n", name, strerror(errno));
+            close(fd);
+            return 1;
+        }
+        printf("VALUE: %ld (numid=%u count=%u)\n",
+               val.value.integer.value[0], numid, count);
+        close(fd);
+        return 0;
+    }
 
     if (!count) count = idx + valueCount;
     if (idx + valueCount > count) {
@@ -88,7 +165,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "warn: READ failed (%s), writing blind\n", strerror(errno));
 
     val.id.numid = numid;
-    for (unsigned int i = 0; i < valueCount; i++) val.value.integer.value[idx + i] = atol(argv[4 + i]);
+    for (unsigned int i = 0; i < valueCount; i++) val.value.integer.value[idx + i] = atol(argv[valueStart + i]);
 
     if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &val) < 0) {
         fprintf(stderr, "WRITE '%s'[%u..]: %s\n", name, idx, strerror(errno));

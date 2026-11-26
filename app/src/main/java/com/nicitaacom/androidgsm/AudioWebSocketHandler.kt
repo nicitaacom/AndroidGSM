@@ -467,11 +467,11 @@ class AudioWebSocketHandler(
                 // hits an unmapped address → "Unable to handle kernel paging request" →
                 // Kernel BUG → "Kernel panic - not syncing: Fatal exception" → watchdog reboot.
                 // Confirmed on hardware 2026-06-02 (ramoops: Process tinyplay panics CPU0).
-                // This is the firmware/kernel uplink DEAD END from CLAUDE.md / [[uplink-kernel-block]]:
-                // software TX injection into a carrier CS call is firmware-blocked. The hardware
-                // mic (MIC: PHONE) is the only working CS uplink. Do NOT re-enable without a
-                // VoIP/SIP leg or BT-HFP path — never the host-PCM tinyplay tap on a live call.
-                log("ℹ️ Call uplink: browser-mic host-PCM inject disabled (kernel-panic safe). Using hardware mic.")
+                // Direct Android PCM injection into a carrier CS call is firmware-blocked, and
+                // this tinyplay path also caused a kernel panic on this device. Do not re-enable
+                // it for CS calls. The modem uses its firmware-selected mic route (phone, wired,
+                // or Bluetooth HFP); laptop-side processing belongs before HFP transmission.
+                log("ℹ️ Call uplink: browser PCM injection disabled. Using the firmware-selected mic route.")
                 return
             }
 
@@ -507,8 +507,9 @@ class AudioWebSocketHandler(
         }
     }
 
-    // Writes browser mic PCM directly to /dev/snd/pcmC0D19p (VoiceMMode2 TX uplink).
-    // Spawns a root subprocess that reads from stdin and writes to the PCM device.
+    // Legacy failed injection implementation. It is not called by the live-call path:
+    // startAudioPlayback() returns above when a carrier CS call is active. Do not invoke it.
+    // It attempted to write browser PCM to /dev/snd/pcmC0D19p (VoiceMMode2 PCM device).
     // VoiceMMode2 format: S16_LE, mono, 8000 Hz, period=1024 samples.
     // Browser sends 8kHz PCM (PLAYBACK_SAMPLE_RATE=8000) which matches exactly.
     private fun startCallUplinkPcmWriter() {

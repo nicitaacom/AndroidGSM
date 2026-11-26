@@ -296,9 +296,10 @@ class CallController(
                 applyPhoneAudibility()
                 applyAudioToBrowser()
                 applyMicGain()
-                // Uplink injection via Incall_Music mixer is NOT used — MIUI CAF kernel
-                // blocks slot 1 (VoiceMMode2) ELEM_WRITE silently. Instead, startAudioPlayback()
-                // writes browser mic PCM directly to /dev/snd/pcmC0D19p (VoiceMMode2 TX PCM device).
+                // Live carrier-call PCM injection is disabled. startAudioPlayback() returns when
+                // a CS call is active; the modem uses the firmware-selected mic route (phone,
+                // wired headset, or Bluetooth HFP). See readme.md for the failed PCM-injection
+                // experiments and the working laptop-USB-mic-over-HFP route.
                 audioWsHandlerRef.handler?.startAudioPlayback()
                 sendCallConnectedIfAnswered(source)
             } catch (error: Exception) {

@@ -90,9 +90,12 @@ class GsmService : Service() {
         const val ACTION_STOP_TEST = "com.nicitaacom.androidgsm.action.STOP_TEST"
 
         // SERVICE: GSM gateway mode. Waits for CALL_STARTED from backend, then:
-        //   downlink — GSM call audio (remote party) → tinycap → server → browser speaker
-        //   uplink   — browser mic → server → AudioTrack → Incall_Music mixer → GSM TX → remote party
-        //              (or phone's hardware mic if MIC_SOURCE toggled to "phone")
+        //   downlink — tinycap/VOC_REC_DL can stream codec-routed call audio to the browser;
+        //              when Telecom routes the call over HFP, the laptop receives downlink over Bluetooth
+        //              and the phone's codec capture may not contain that audio.
+        //   uplink   — the live CS call uses the firmware-selected mic route (phone, wired, or Bluetooth HFP).
+        //              Browser/WebSocket PCM injection is disabled for a live CS call; laptop-side DSP must
+        //              run before the USB mic is sent over HFP.
         const val ACTION_START_SERVICE = "com.nicitaacom.androidgsm.action.START_SERVICE"
         const val ACTION_STOP_SERVICE = "com.nicitaacom.androidgsm.action.STOP_SERVICE"
         const val ACTION_SET_MIC_SOURCE = "com.nicitaacom.androidgsm.action.SET_MIC_SOURCE"
@@ -141,8 +144,8 @@ class GsmService : Service() {
 
             // Unpack set_mixer_ctl native binary from assets - again whenever the build's copy differs: the app's files
             // stay across an `adb install -r`, and "Voice Rx Gain" needs the build that takes 3 values in 1 call.
-            // Enables full 2-slot BOOL mixer control on MIUI sdm660 (tinymix only handles slot 0).
-            // If binary is missing from assets, RootUtils falls back to tinymix (slot 0 only).
+            // Provides indexed mixer access and multi-value writes. If the binary is missing,
+            // RootUtils falls back to named tinymix commands, which cannot select arbitrary indices.
             // To build: NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh
             try {
                 val dest = java.io.File(filesDir, "set_mixer_ctl")
@@ -152,9 +155,9 @@ class GsmService : Service() {
                     dest.setExecutable(true, false)
                 }
                 RootUtils.nativeBinDir = filesDir.absolutePath
-                log("✅ set_mixer_ctl ready (full 2-slot mixer control)")
+                log("✅ set_mixer_ctl ready (indexed mixer access)")
             } catch (_: Exception) {
-                log("⚠️ set_mixer_ctl not in assets — using tinymix fallback (slot 0 only)")
+                log("⚠️ set_mixer_ctl not in assets — using tinymix fallback (default element only)")
             }
 
             // a ring shows on the laptop's card, the phone next to it stays still - su blocks up to 3 s, its own thread

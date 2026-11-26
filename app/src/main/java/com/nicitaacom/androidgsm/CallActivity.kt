@@ -159,6 +159,7 @@ class CallActivity : AppCompatActivity() {
         isConnected = true
         statusText.text = "Connected"
         micLabel.text = if (AudioWebSocketHandler.useBrowserMicUplink) "MIC: BROWSER" else "MIC: PHONE"
+        GsmInCallService.currentAudioState?.let { renderAudioState(it) }
         showActions(incoming = false, controls = true)
         if (!wasConnected) elapsedSeconds = 0
         handler.post(ticker)
@@ -218,6 +219,11 @@ class CallActivity : AppCompatActivity() {
     private fun renderAudioState(state: CallAudioState) {
         muteButton.isSelected = state.isMuted
         speakerButton.isSelected = state.isSpeakerRoute
+        micLabel.text = when (state.route) {
+            CallAudioState.ROUTE_BLUETOOTH -> "MIC: BLUETOOTH"
+            CallAudioState.ROUTE_WIRED_HEADSET -> "MIC: HEADSET"
+            else -> if (AudioWebSocketHandler.useBrowserMicUplink) "MIC: BROWSER" else "MIC: PHONE"
+        }
     }
 
     // [hang up] - only shown once the call is no longer ringing in, so there is no reject here (his "only ignore call")

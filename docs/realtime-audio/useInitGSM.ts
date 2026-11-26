@@ -754,6 +754,9 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
           const isRingOnPhone = readyNow && (phoneCall?.callState === "ringing" || phoneCall?.isRinging === true)
           const { isPhoneRinging, setIsPhoneRinging } = useCallingSetupStore.getState()
           if (isPhoneRinging !== isRingOnPhone) setIsPhoneRinging(isRingOnPhone)
+          const nextIgnoredRingNumber = readyNow ? (phoneCall?.ignoredNumber ?? "") : ""
+          const { ignoredRingNumber, setIgnoredRingNumber } = useCallingSetupStore.getState()
+          if (ignoredRingNumber !== nextIgnoredRingNumber) setIgnoredRingNumber(nextIgnoredRingNumber)
           if (readyNow && phoneCall) updCallFromPhone(phoneCall)
         })
       } catch (error) {
