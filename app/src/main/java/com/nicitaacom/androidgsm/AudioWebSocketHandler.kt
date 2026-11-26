@@ -68,7 +68,7 @@ class AudioWebSocketHandler(
     companion object {
         private const val TAG = "AudioWebSocket"
         private const val SAMPLE_RATE = 16000
-        private const val PLAYBACK_SAMPLE_RATE = 8000 // browser sends 8kHz for GSM uplink
+        private const val PLAYBACK_SAMPLE_RATE = 8000 // legacy PCM-writer format; live carrier-call injection is disabled
         // a downlink sample this loud is a sound of the network (its "tyyy", a voice), not line noise
         private const val DOWNLINK_SOUND_MIN_PEAK = 250
         @Volatile var micGain: Float = 1.0f

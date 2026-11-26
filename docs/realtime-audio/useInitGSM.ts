@@ -159,9 +159,9 @@ function toFadedInChunk(chunk: Float32Array, tail: Float32Array) {
 }
 
 /**
- * Utility: Downsample Float32Array audio buffer to 16kHz.
- * WARNING: using website's mic is a hard DSP (microchip) limit - SIM require KYC (that's why I hit KYC on twilio or telnyx)
- * The only workaround I found is to use raspberry PI + rooted android 10 with SIM
+ * Resample a Float32Array buffer to the requested rate by averaging each source interval.
+ * The current TEST uplink requests 8 kHz. Live carrier-call uplink uses Telecom's selected
+ * mic route; direct browser PCM injection into the CS call is disabled.
  */
 function downsampleTo(buffer: Float32Array, inputSampleRate: number, destRate: number): Float32Array {
   if (inputSampleRate === destRate) return buffer
@@ -313,9 +313,8 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
   const isCatchingUpRef = useRef(false)
   const catchUpTailRef = useRef<Float32Array | null>(null)
 
-  // the laptop's mic goes to the phone in TEST mode only: on a GSM call the remote party hears the phone's own mic /
-  // the headset's mic, never this stream (the firmware wall in AndroidGSM/CLAUDE.md) - sent anyway it only takes up
-  // the phone's Wi-Fi, the same 2.4 GHz radio its Bluetooth call link uses
+  // This page's getUserMedia stream is for TEST/duplex validation only. Live carrier calls
+  // use Telecom's selected mic route, which may be the laptop mic forwarded over Bluetooth HFP.
   const shouldStreamMic = () => isTestAudioActiveRef.current || duplexValidationModeRef.current
 
   const isDuplexValidationEnabled = () => {
@@ -795,8 +794,8 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
    * effect 4, "Pusher goes from the GSM road completely")
    */
 
-  // the mic once the socket is open - the answer and a test start both need it, and neither may wait for the first
-  // downlink packet (the downlink is silent while VOC_REC_DL slot 1 is off, so that auto-start never fires)
+  // Browser microphone capture is started here for TEST mode only. Live carrier-call
+  // uplink uses the Telecom-selected mic route; browser PCM injection is disabled.
   const startMicWhenWsOpen = (label: string, attemptsLeft = 15) => {
     if (attemptsLeft <= 0) {
       console.error(`[gsm/${label}] WS never opened - mic aborted`)
@@ -1351,8 +1350,8 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
   }
 
   /**
-   * 7. (no mic start at the answer: a GSM call takes no mic from this page, the phone's own mic / the headset's mic is
-   * the uplink; TEST mode starts the mic from its own frame, gsm:test-audio-started)
+   * 7. (no browser-mic start at call answer: live carrier uplink uses Telecom's selected mic route, including HFP;
+   * TEST mode starts this page's mic from gsm:test-audio-started)
    */
 
   /**

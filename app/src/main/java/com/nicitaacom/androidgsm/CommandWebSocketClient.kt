@@ -9,9 +9,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-// WebSocket is used instead of Pusher for Android commands (CALL_STARTED, CALL_ENDED, DTMF, etc.)
-// because Android already holds a persistent outbound WS — no Pusher auth endpoint, no quota cost,
-// lower latency, and reconnect is self-managed. Pusher is only used for browser-side call state events.
+// GSM Android events and commands use this persistent WebSocket. The current GSM
+// call/device event path does not use Pusher.
 class CommandWebSocketClient(
     private val wsUrl: String,
     private val bearerToken: String,

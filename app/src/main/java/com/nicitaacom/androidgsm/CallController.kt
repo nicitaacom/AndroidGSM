@@ -29,8 +29,8 @@ class AudioWsHandlerRef {
  * @param config           App configuration (backend URL, tokens).
  * @param cmdWsClient      Lambda returning the current CommandWebSocketClient (may be null).
  * @param audioWsHandlerRef Mutable holder for the AudioWebSocketHandler instance.
- * @param onCallActiveChanged Notified whenever isCallActive changes so GsmService can gate
- *                           SET_MIC_SOURCE injection toggling.
+ * @param onCallActiveChanged Notified whenever isCallActive changes. Browser PCM injection
+ *                           into live carrier calls is disabled; Telecom selects the call mic route.
  * @param log              GsmLogger — never call MainActivity.log directly inside this class.
  */
 class CallController(

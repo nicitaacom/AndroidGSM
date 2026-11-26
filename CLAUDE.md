@@ -25,7 +25,7 @@ Phone (Android, Kotlin)
 ## Key files
 
 - `app/src/main/java/com/nicitaacom/androidgsm/GsmService.kt` — main service, handles commands, audio
-- `app/src/main/java/com/nicitaacom/androidgsm/CommandWebSocketClient.kt` — persistent WS, heartbeat 8s
+- `app/src/main/java/com/nicitaacom/androidgsm/CommandWebSocketClient.kt` — persistent WS, 10s event heartbeat, 20s WebSocket ping
 - `app/src/main/java/com/nicitaacom/androidgsm/MainActivity.kt` — UI, status display
 - `docs/realtime-audio/server.ts` — VPS backend (context-only copy; real file lives in gsm-outreach-tool repo)
 - `docs/realtime-audio/useInitGSM.ts` — frontend hook (context-only copy)
@@ -37,7 +37,8 @@ Phone (Android, Kotlin)
 
 | Thing | Value |
 |---|---|
-| Android heartbeat | 8s |
+| Android event heartbeat | 10s |
+| WebSocket ping | 20s |
 | Server staleness timeout | 30s |
 | Frontend status poll | 2s |
 
@@ -52,10 +53,10 @@ Routed by `role` query param:
 
 1. `GsmService.onCreate()` → `ensureRealtimeClientsInitialized()`
 2. `CommandWebSocketClient.connect()` → WS handshake
-3. `onOpen` → sends `CONNECTED_EXPLICIT` → calls `onConnected` callback
-4. `onConnected` → `startServiceDuplexOutputToServerAndServerToInput()` → sends `SERVICE_STARTED`
-5. Server sets `isServiceActive = true` in `connectedDevices`
-6. Frontend polls `/api/gsm/status` → sees `isServiceActive: true`
+3. `onOpen` → sends `CONNECTED_EXPLICIT`, starts the 10s `CONNECTED` heartbeat, then calls `onConnected`
+4. `onConnected` sends the SIM list and enters SERVICE-ready state if inactive; on reconnect it re-announces SERVICE if already active
+5. SERVICE-ready state waits for `CALL_STARTED`; it does not open call audio until a call starts
+6. Server stores the current state; frontend polls `/api/gsm/status` every 2s
 
 ## Deploy workflow
 
@@ -67,10 +68,10 @@ Routed by `role` query param:
 
 ## What NOT to do
 
-- Do not add `START_SERVICE` / `START_TEST` buttons — service auto-starts on phone boot
+- Do not add local Android UI buttons for `START_SERVICE` / `START_TEST`. SERVICE-ready state starts when the command WebSocket connects; TEST still starts through the frontend command.
 - Do not use `getRunningServices()` to check if GsmService is running — broken on Android 8+
 - Do not set `isServiceAudioActive = false` in `handleCallEnded` — phone stays in SERVICE mode between calls
-- Do not trust `deviceToken` closure in Pusher handlers — always read from `deviceTokenRef.current`
+- In long-lived browser WebSocket callbacks, read the current token from `deviceTokenRef.current` instead of capturing an old render's token.
 - Do not guard `CALL_ENDED` with only `isCallActive` — also check `audioWsHandler != null` (MIUI may restart the service mid-call resetting the flag)
 - Do not route browser mic audio via the cmd WS fallback (`sendCommand AUDIO_CHUNK`) — drop it instead to keep the cmd channel clean
 - **HFP call routing is enabled and user-confirmed.** `GsmInCallService.routeToBluetoothIfAvailable()` selects `ROUTE_BLUETOOTH` when Telecom reports an HFP route. The user confirmed a carrier call with the phone paired to the laptop, Phone calls enabled, and a USB mic connected to the laptop; the remote party heard them. The user wants to use the laptop USB mic or headphones, not the phone's built-in mic; do not ask them to switch to it or pair the USB headset to the laptop over Bluetooth. HFP moves downlink off the phone's `VOC_REC_DL` codec tap, so the laptop receives it over Bluetooth and browser capture may be silent. The user reports clipped word endings in both sent and received audio. One host-helper test seemed noticeably better on outgoing audio, but it is subjective (N=1), not perfect, and the user wants 100 tests before drawing a conclusion. The helper only processes outgoing laptop mic audio.

@@ -592,10 +592,10 @@ server.on('upgrade', (req: http.IncomingMessage, socket: any, head: any) => {
  *   role: 'browser' | 'android',
  *   deviceToken: string,
  *   dir: 'toAndroid' | 'toBrowser',
- *   codec: 'pcm16' | 'opus',
+ *   codec: 'pcm16',
  *   seq: number,
  *   ts: number, // monotonic milliseconds
- *   sampleRate: 16000,
+ *   sampleRate: 8000 | 16000, // browser -> Android mic is 8 kHz; phone-codec capture -> browser is 16 kHz
  *   audio: string // base64 payload
  * }
  */
@@ -755,7 +755,7 @@ wsCmd.on('connection', (ws, req) => {
       }
       connectedDevices.set(tokKey, updated)
 
-      // CONNECTED is the 8s heartbeat — silence it to keep logs readable; DIAL_QUALITY and CALL_STATE have their own line
+      // CONNECTED is the 10s heartbeat — silence it to keep logs readable; DIAL_QUALITY and CALL_STATE have their own line
       if (eventType !== 'CONNECTED' && eventType !== 'DIAL_QUALITY' && eventType !== 'CALL_STATE') {
         serverLog(bearer, `📱 [ws/cmd] event: ${eventType} from ${tok}`)
       }

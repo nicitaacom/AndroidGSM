@@ -3,7 +3,7 @@
 Android foreground service that exposes **real GSM calls** to a browser via
 **WebSocket** (audio + commands + browser-side call state frames). No Pusher since 06.11.2026.
 
-Phone = modem. Backend = brain. Frontend controls service lifecycle.
+Phone = modem. A connected `/ws/cmd` socket enters SERVICE-ready state automatically; the frontend can stop/restart SERVICE and explicitly start TEST.
 
 ---
 
@@ -248,8 +248,8 @@ adb exec-out screencap -p 2>/dev/null | convert - -resize 360x -quality 70 /tmp/
 ## In-app setup (first run)
 
 1. Grant all permissions when prompted
-2. Phone connects to backend via `/ws/cmd` — shows "Status: Not Active"
-3. Use the **website** to start SERVICE or TEST mode — phone UI updates accordingly
+2. Phone connects to backend via `/ws/cmd`; the service enters SERVICE-ready state and the phone shows it as active
+3. Use the **website** to start TEST mode or stop/restart SERVICE — the phone UI updates accordingly
 4. Use the website to make/end calls
 
 ---
@@ -260,7 +260,8 @@ adb exec-out screencap -p 2>/dev/null | convert - -resize 360x -quality 70 /tmp/
 
 Every phone -> browser event goes over the browser's own `/ws/audio` socket as a frame
 `{ type: "gsm:<event>", deviceToken, ...data, timestamp }` (server `forwardToBrowser`, to every browser socket of the
-phone). Android never used Pusher. All Android↔backend communication goes over WebSocket.
+phone). The current app has no Pusher client: Android events go to the server over `/ws/cmd`,
+and the server forwards browser-facing event frames over `/ws/audio`.
 
 | What | Where |
 |------|-------|
@@ -269,19 +270,22 @@ phone). Android never used Pusher. All Android↔backend communication goes over
 | Android heartbeats | `/ws/cmd` WebSocket |
 | Audio | `/ws/audio` WebSocket |
 
-Until 06.11.2026 the same events also went to Pusher, which was the road that did not work: on 02.11.2026 the phone's
-CALL_CONNECTED reached the server, Pusher fired, and the browser never saw it (Pusher's `/channels` listed no
-subscriber), so "answered" never lit there - the `/ws/audio` frame did reach it.
+Before 06.11.2026, the browser also listened for some call events through Pusher. That path failed on 02.11.2026
+when the server published `CALL_CONNECTED` but the browser had no Pusher subscriber. The current hook receives
+phone events as frames forwarded by the server over `/ws/audio`; GSM call/device events no longer use Pusher.
 
 ### Service lifecycle
 
-The phone app **never auto-starts SERVICE or TEST mode** on launch. GsmService starts as a
-foreground process for WebSocket connectivity only. SERVICE/TEST audio modes are started and
-stopped exclusively from the frontend via commands over `/ws/cmd`.
+`GsmService` starts as a foreground process and opens `/ws/cmd`. When that socket connects,
+`onConnected` automatically enters SERVICE-ready state if the phone is not already active;
+after a reconnect it re-announces SERVICE if needed. This state waits for `CALL_STARTED`
+and does not open call audio by itself. The frontend can also send `START_SERVICE` and
+`STOP_SERVICE`; TEST mode is started explicitly with `START_TEST` and is mutually exclusive
+with SERVICE.
 
 State sync is dual-path:
 1. **Immediate**: Android sends `SERVICE_STARTED`/`SERVICE_STOPPED` events over `/ws/cmd` with a retry loop (10s deadline, 300ms poll) to handle WS not yet open
-2. **Periodic fallback**: Heartbeat every 15s carries `isServiceActive` and `isTestActive` via `stateProvider` lambda
+2. **Periodic fallback**: A `CONNECTED` event heartbeat every 10s carries `isServiceActive`, `isTestActive`, and current Telecom call state via `stateProvider`
 
 Frontend polls `/api/gsm/status` every 2s — returns `isServiceActive` and `isTestActive` so the UI reflects real phone state.
 
@@ -301,15 +305,12 @@ Frontend polls `/api/gsm/status` every 2s — returns `isServiceActive` and `isT
 │  │ mic audio (PCM16)        │ ── WS /ws/audio (dir=toAndroid) ──────────────┐    │
 │  │ speaker playback ◄───────│─── WS /ws/audio (dir=toBrowser) ◄────────────┤    │
 │  └──────────────────────────┘    │                                          │    │
-│  Pusher subscriptions:           │                                          │    │
-│  gsm-calls ◄─────────────────────┤─ call-started/connected/ended            │    │
-│  gsm-devices ◄───────────────────┤─ device-connected                        │    │
 └──────────────────────────────────┘                                          │    │
                                                                               │    │
                     ┌─────────────────────────────────────────────────────────┘    │
                     │   server.ts (VPS / Express)                                   │
                     │  WS /ws/cmd  ◄──── Android persistent cmd WS ───────────────┐│
-                    │    heartbeat → update lastSeen + isServiceActive/isTestActive ││
+                    │    heartbeat → update lastSeen + service/test/call state       ││
                     │    SERVICE_STARTED/STOPPED → update connectedDevices          ││
                     │    commands → deliver to Android over this WS                 ││
                     │  WS /ws/audio ◄──── Android audio WS ────────────────────────┘│
@@ -337,16 +338,17 @@ Frontend polls `/api/gsm/status` every 2s — returns `isServiceActive` and `isT
 ### Android components
 
 ```
-GsmService              Foreground service; owns all state, dispatches commands.
-                        Starts on launch for /ws/cmd connectivity only.
-                        SERVICE/TEST audio modes require explicit frontend commands.
-                        Does NOT use PusherClient — all backend comms via WS.
+GsmService              Foreground service; owns state and dispatches commands.
+                        Connects to /ws/cmd and enters SERVICE-ready state when connected,
+                          unless already active. This does not open call audio by itself.
+                        TEST mode is explicit; SERVICE can also be stopped/restarted by
+                          frontend commands. No Pusher client is used.
 
 CommandWebSocketClient  Persistent WS to /ws/cmd. Stays connected always.
                         Receives CALL_STARTED/CALL_ENDED/START_SERVICE/STOP_SERVICE/
                           START_TEST/STOP_TEST/SET_GAIN commands.
-                        Sends CONNECTED heartbeats every 15s with isServiceActive +
-                          isTestActive state (no Pusher cost).
+                        Sends CONNECTED heartbeats every 10s with service, test, and
+                          Telecom call state; OkHttp also sends a 20s WS-level ping.
                         Sends SERVICE_STARTED/STOPPED/CALL_CONNECTED/CALL_ENDED events.
                         Auto-reconnects on failure.
                         stateProvider lambda: injected by GsmService so heartbeats
@@ -357,15 +359,17 @@ GsmDialer               Registers TelephonyCallback (API 31+) or PhoneStateListe
                         contains EXTRA_PHONE_ACCOUNT_HANDLE — resolves to simAccountId match,
                         then default outgoing account, then first available SIM. The 3-arg
                         placeCall form and empty Bundle both fail on this MIUI build.
-                        OFFHOOK → starts audio; IDLE → stops audio + sends CALL_ENDED.
+                        OFFHOOK or Telecom STATE_ACTIVE → sets up call audio; IDLE → teardown.
+                        CALL_CONNECTED is reported from Telecom STATE_ACTIVE, not OFFHOOK.
 
 AudioWebSocketHandler   WS duplex audio (/ws/audio).
-                        Call mode: tinycap subprocess (root) reads ALSA MultiMedia1 kernel
-                          device directly, streams raw PCM16 to server.
+                        Call mode: root tinycap reads the ALSA MultiMedia1 capture path.
+                          It sends raw PCM16 to the browser on the phone-codec route; sending is
+                          suppressed while generated ringback plays and when HFP carries the call.
                         TEST mode: standard AudioRecord from mic.
                         Playback: Channel<ShortArray>(capacity=64) single-consumer coroutine.
                         AudioManager mode changes are gated on !isCallActive to avoid
-                          overriding GsmService's MODE_IN_CALL+speakerphone setup.
+                          overriding CallController's MODE_IN_CALL setup and Telecom's selected route.
 
 WebSocketAudioClient    OkHttp WS; sends registration packet on open; routes command
                         messages (type="command") to onCommand callback.
@@ -399,7 +403,7 @@ Android's AudioFlinger (the normal Java audio system). This means:
 
 - `AudioRecord(VOICE_CALL)` — needs `CAPTURE_AUDIO_OUTPUT` (signature-level, cannot be granted via `pm grant` even with root on MIUI)
 - `AudioRecord(REMOTE_SUBMIX)` — taps AudioFlinger output, but GSM audio never goes through AudioFlinger during a call → pure silence (RMS 0.00004)
-- `AudioManager.setSpeakerphoneOn(true)` during a call — Telecom overrides it back to earpiece
+- Forcing `AudioManager.setSpeakerphoneOn(true)` — can override the HAL/Telecom-selected headset route, including USB-C mic routing
 
 ### Current call audio routes
 
@@ -437,8 +441,8 @@ It never enters AudioFlinger, so REMOTE_SUBMIX sees nothing. Confirmed via RMS l
 (consistently 0.000044 regardless of tinymix settings).
 
 **Why not speakerphone?**
-`AudioManager.setSpeakerphoneOn(true)` sets route momentarily, but `TelephonyManager`
-immediately overrides it back to earpiece during an active call. Not reliable.
+The app leaves active-call routing to Telecom/HAL. Forcing speakerphone on has overridden
+the selected headset route and broken USB-C microphone routing on this device.
 
 **Mixer helper status**
 `RootUtils` uses the bundled `set_mixer_ctl` executable to read named controls and write
@@ -476,31 +480,28 @@ nextPlayTime += chunkDuration
 ## Call flow (SERVICE mode)
 
 ```
-1. Phone opens app → GsmService starts for WS connectivity → CommandWebSocketClient connects to /ws/cmd
-   Phone UI shows "Status: Not Active"
+1. GsmService connects `CommandWebSocketClient` to `/ws/cmd`
+   → onOpen sends CONNECTED_EXPLICIT and starts the 10s CONNECTED event heartbeat
+   → onConnected sends SIM_LIST and enters SERVICE-ready state if inactive
+   → SERVICE_STARTED updates the server; phone UI shows service active
+   → no call audio socket is opened until a call starts
 
-2. Frontend clicks START SERVICE:
-   → POST /api/gsm/commands { type: "START_SERVICE" }
-   → server sends { type:"command", cmdType:"START_SERVICE" } over /ws/cmd
-   → GsmService.handleWsCommand("START_SERVICE")
-   → startServiceDuplexOutputToServerAndServerToInput()
-   → isServiceAudioActive = true
-   → Phone UI shows "Status: Service Active" (green)
-   → retry loop sends SERVICE_STARTED event until WS confirms isConnected
-   → server updates connectedDevices.isServiceActive = true
-   → status poll returns isServiceActive: true → frontend updates UI
+2. An optional START_SERVICE command is idempotent while SERVICE is already active.
+   STOP_SERVICE turns it off; a later command WebSocket reconnect enters SERVICE-ready again.
+   START_TEST explicitly starts TEST and stops SERVICE first; START_SERVICE stops TEST first.
 
 3. Frontend call() → POST /api/gsm/call-started { num, deviceToken, simAccountId, simComponentName }
    → server sends { type:"command", cmdType:"CALL_STARTED", data:{number, simAccountId} } over /ws/cmd
-   → GsmService.handleCommand("CALL_STARTED")
-   → RootUtils.enableIncallMusicCapture()  (opens the phone-codec downlink capture path)
+   → GsmService.handleCommand("CALL_STARTED") → CallController.handleCallStarted()
    → GsmDialer.startCall(number, simAccountId, simComponentName)
    → TelecomManager.placeCall() with correct PhoneAccountHandle (dual-SIM aware)
    → server: gsm:call-started frame over the browser's /ws/audio (forwardToBrowser) → browser (shows "dialing" state)
 
-4. The call is dialing → TelephonyCallback fires OFFHOOK (OFFHOOK = dialing, active or on hold:
+4. Call setup enables the phone-codec capture path and opens/reuses `/ws/audio`.
+   The call is dialing → TelephonyCallback fires OFFHOOK (OFFHOOK = dialing, active or on hold:
    for an outgoing call it comes right after placeCall(), NOT at the answer)
-   → GsmService sets MODE_IN_CALL + speakerphoneOn=true + STREAM_VOICE_CALL=max
+   → CallController sets MODE_IN_CALL and applies call-volume policy; it does not force speakerphone on,
+     so Telecom/HAL can retain the selected wired or Bluetooth headset route
    → AudioWebSocketHandler.connect() → /ws/audio
    → startAudioCapture() → launches tinycap for the phone codec capture route
    → startAudioPlayback() returns in live CS-call mode; it does not create an AudioTrack
@@ -937,10 +938,11 @@ The bundled `set_mixer_ctl` helper supports named reads (`--get`) and indexed wr
 (`--set <index> <value...> -- <control name...>`); `RootUtils` retains a `tinymix` fallback
 when the helper is unavailable.
 
-**AudioManager mode conflict (fixed)**
+**AudioManager mode conflict (corrected)**
 `startAudioCapture()` was setting `MODE_IN_COMMUNICATION + speakerphoneOn=false`,
-overriding GsmService's `MODE_IN_CALL + speakerphoneOn=true` set just before capture.
-Fixed: AudioManager mode changes in AudioWebSocketHandler are gated on `!isCallActive`.
+overriding the call's `MODE_IN_CALL` setup just before capture. AudioManager mode changes
+in AudioWebSocketHandler are now gated on `!isCallActive`; CallController also avoids
+forcing speakerphone on so Telecom/HAL can retain the selected headset route.
 
 **STREAM_VOICE_CALL volume=0 silences capture (fixed)**
 REMOTE_SUBMIX taps the post-volume mixer output. Volume=0 yields silence even with the
@@ -958,11 +960,11 @@ Fixed: removed it. The 2s status poll is the only authoritative source for devic
 `onCallEnded` was not calling `stopPlayoutLoop()`. Buffer kept draining after hangup.
 Fixed: `stopPlayoutLoop()` + `resetInboundAudioState()` called in `onCallEnded`.
 
-**Pusher quota (fixed)**
-Two heartbeats firing every 15s via Pusher (11,520+ Pusher messages/day from heartbeats alone).
-Fixed: Android no longer uses Pusher at all. `CommandWebSocketClient` handles all
-Android↔backend communication. Pusher is now used only for browser-side call state
-events (~6 messages per call).
+**Pusher quota (historical fix)**
+The old browser Pusher subscription path has been removed for GSM call/device events.
+The current Android app sends events over `/ws/cmd`; the server forwards browser-facing
+frames over `/ws/audio`. Android sends a 10s event heartbeat and OkHttp sends a separate
+20s WebSocket ping; neither uses Pusher.
 
 **SIGABRT in DefaultDispatcher**
 Was caused by launching a new coroutine per audio chunk at 50/sec.
@@ -977,11 +979,13 @@ self-closing tags in `AndroidManifest.xml` — breaks Android 10 manifest parser
 Never call `MainActivity.log()` from the capture/playback loop. Use `Log.d()` only.
 `MainActivity.log()` posts to UI thread at 50/sec which locks the ScrollView.
 
-**Phone showing wrong status (fixed)**
+**Phone showing wrong status (earlier fix; lifecycle later changed)**
 `requestPermissionsOnLaunchIfNeeded` was auto-dispatching SERVICE start on every launch,
 causing phone to always show "Service Active" regardless of frontend state.
-Fixed: removed auto-dispatch. GsmService process starts (for WS cmd) but no audio mode
-is activated until frontend sends START_SERVICE.
+That launch-time dispatch was removed. Current behavior: when `/ws/cmd` connects,
+`GsmService.onConnected` enters SERVICE-ready state if inactive. This sets the service
+status but does not open call audio; call audio starts when a call starts. The frontend
+may stop or restart SERVICE, and TEST remains an explicit command.
 
 **SERVICE_STARTED event dropped silently (fixed)**
 `cmdWsClient?.sendEvent()` returns early when `!isConnected`. WS not yet open when
@@ -1009,32 +1013,43 @@ Fixed: use named argument: `onAudioPacket = { packet -> handleAudioPacket(packet
   "codec": "pcm16",
   "seq": 42,
   "ts": 1234567890,
-  "sampleRate": 16000,
+  "sampleRate": 8000,
   "audio": "<base64 PCM16 little-endian>"
 }
 ```
+
+The example rate is for browser-to-Android TEST microphone packets. Android-to-browser
+phone-codec capture packets use 16 kHz. HFP call downlink is delivered to the laptop by
+Bluetooth and is not represented by these Android PCM packets.
 
 ### /ws/cmd (command channel, Android only)
 
 Android → server:
 ```json
-{ "type": "event", "eventType": "CONNECTED|SERVICE_STARTED|SERVICE_STOPPED|CALL_CONNECTED|CALL_ENDED|INCOMING_CALL|INCOMING_CALL_ENDED|CALL_REPORT|CALL_LOG|MUSIC_STOPPED|SMS_OPT_OUT|...", "deviceToken": "...", "data": { "isServiceActive": true, "isTestActive": false } }
+{ "type": "event", "eventType": "CONNECTED_EXPLICIT|CONNECTED|SERVICE_STARTED|SERVICE_STOPPED|TEST_AUDIO_STARTED|TEST_AUDIO_STOPPED|CALL_STATE|CALL_CONNECTED|CALL_ENDED|INCOMING_CALL|INCOMING_CALL_ENDED|CALL_REPORT|CALL_LOG|DIAL_QUALITY|MUSIC_STOPPED|MUSIC_DROPS|MIC_SOURCE_CHANGED|RECORDING_UPLOADED|RECORDING_FAILED|SMS_OPT_OUT|...", "deviceToken": "...", "data": { "isServiceActive": true, "isTestActive": false } }
 ```
 
 Server → Android:
 ```json
-{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|REJECT_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
+{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|REJECT_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SET_MIC_MUTED|SET_MIC_SOURCE|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|REBOOT_PHONE|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
 ```
+
+`MAKE_CALL` and `CALL_START` are aliases for `CALL_STARTED`. `AUDIO_CHUNK` is a legacy
+command-channel type; current audio uses `/ws/audio`.
 
 ## Audio format
 
-```
-Encoding   : PCM 16-bit little-endian
-Sample rate: 16kHz
-Channels   : Mono
-Transport  : Base64 inside WebSocket JSON frames
-Chunk size : 320 samples (20ms)
-```
+| Direction / path | Format in the current code |
+|---|---|
+| Android → browser, phone-codec capture | Mono PCM16 little-endian, 16 kHz; 320 samples per 20 ms chunk |
+| Browser → Android, TEST mic | Mono PCM16 little-endian, downsampled to 8 kHz; the 512-sample ScriptProcessor callback is about 32 ms at the 16 kHz AudioContext rate, producing about 256 samples per packet |
+| Carrier-call HFP downlink | Delivered by Bluetooth to the laptop; it does not use the Android `/ws/audio` PCM playback path |
+
+Audio packets carry base64 PCM in JSON frames. The `sampleRate` field is direction-dependent (8 kHz or 16 kHz).
+`AudioWebSocketHandler` currently does not read the incoming `sampleRate` or resample the decoded PCM. In TEST mode
+the Android `AudioTrack` is configured for 16 kHz, while the browser sends 8 kHz; this is a code-level rate mismatch
+and its audible effect has not been measured here. The legacy 8 kHz carrier-call PCM writer is disabled, so this
+does not change the live HFP call route or the separately reported received-audio clipping.
 
 ---
 
@@ -1052,7 +1067,7 @@ to the Bluetooth HFP mic path.
 The following records historical attempts and their former conclusions. It is retained for
 context only; see the current call paths and corrected diagnosis above.
 
-### Historical mixer observations (do not treat the old slot diagnosis as current)
+### Disproven historical mixer interpretation (archive only; not current findings)
 
 ```
 1689  BOOL 2  Incall_Music Audio Mixer MultiMedia1   On  Off   ← slot 0 = VoiceMMode1 (ON), slot 1 = VoiceMMode2 (OFF)
@@ -1061,17 +1076,17 @@ context only; see the current call paths and corrected diagnosis above.
 2021  BOOL 2  VoiceMMode2_Tx Mixer INT3_MI2S_TX_MMode2  On Off ← TX mic path is INT3_MI2S_TX
 ```
 
-**The call always uses VoiceMMode2 (slot 1) on this device.**
-`Incall_Music Audio Mixer` slot 0 routes to VoiceMMode1 — which is **not the active call**.
-Slot 1 routes to VoiceMMode2 — which IS the active call. Slot 1 is what we need to set ON.
+The following slot interpretation was part of the disproven diagnosis. The apparent two-slot
+display was a `tinymix` artifact for a single-element control; do not infer active call routing
+or attempt to enable a VoiceMMode2 slot from this dump.
 
-### Why tinymix can't set slot 1
+### Disproven historical theory: why tinymix can't set slot 1
 
 `tinymix` calls `mixer_ctl_get_array()` before writing. MIUI's tinyalsa build has a broken
 `mixer_ctl_get_array` that fails on 2-slot BOOL controls — returns error, leaves slot 1 Off.
 Confirmed: `tinymix 1689 1 1`, `tinymix 1689 On On`, `tinymix 'Incall_Music...' 1 1` — all fail.
 
-### The only real fix: set_mixer_ctl binary
+### Historical proposed mixer workaround (not a fix for call PCM injection)
 
 Must use `SNDRV_CTL_IOCTL_ELEM_WRITE` directly via ioctl — reads current value, sets target slot,
 writes back. Bypasses `mixer_ctl_get_array` entirely. Source: `native/set_mixer_ctl/set_mixer_ctl.c`.
@@ -1108,7 +1123,7 @@ NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm
    This is NOT limited to active-call state — tested outside a call too. The kernel simply never
    applies slot 1 writes for these controls on this MIUI CAF build.
 
-6. **Direct PCM write to pcmC0D19p (VoiceMMode2 TX) — uplink working** ✓
+6. **Historical claim: direct PCM write to pcmC0D19p made uplink work — disproven**
    Device 19 = VoiceMMode2 (playback+capture). Format: S16_LE, mono, 8kHz.
    `exec tinyplay /proc/self/fd/0 -D 0 -d 19` writes browser mic PCM to the call TX uplink.
    Pipe kept alive with `exec` (replaces su shell so Java app's outputStream stays connected).
@@ -1130,7 +1145,7 @@ NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm
    start mic, but downlink is broken. Fix: `onCallConnected` in useInitGSM.ts must call
    `startMicCapture()` directly instead of waiting for the first audio packet.
 
-### What needs to happen to fully fix browser mic uplink
+### Superseded historical next steps (do not execute)
 
 1. **Frontend fix** (useInitGSM.ts): `onCallConnected` must call `startMicCapture()` directly —
    not wait for first downlink audio packet. The browser currently only auto-starts mic when
@@ -1164,28 +1179,33 @@ app/src/main/assets/
                        filesDir on first run and sets RootUtils.nativeBinDir.
 ```
 
-Usage (manual test):
+CLI syntax (manual mixer changes are device-specific; this is not a call-uplink path):
 ```bash
-adb shell "su -c '/data/data/com.nicitaacom.androidgsm/files/set_mixer_ctl 0 \"Incall_Music Audio Mixer MultiMedia1\" 1 1'"
-# Expected: OK: 'Incall_Music Audio Mixer MultiMedia1'[1] = 1  (numid=1690 count=2)
+set_mixer_ctl <card> --get <control_name...>
+set_mixer_ctl <card> --set <elem_idx> <value...> -- <control_name...>
 ```
 
 ---
 
 ## Docs (frontend integration)
 
+The files below are in-repository context copies: `server.ts` and API route copies mirror
+the outreach-tool backend, while `useInitGSM.ts` mirrors the frontend. Commits here do not
+change those deployed copies.
+
 ```
 docs/realtime-audio/
   server.ts              Express + WebSocket server (VPS). Handles /ws/audio, /ws/cmd, state frames to the browser.
                          Circular log buffer (200 lines). GET /api/logs, POST /api/commands.
-  useInitGSM.ts          React hook: device discovery, Pusher events, WebSocket audio,
+  useInitGSM.ts          React hook: device discovery, WebSocket event frames and audio,
                          call/hangup/DTMF, SIM picker, service/test control, gain, logs.
   nextjs-api-routes/
     call-started.ts      POST /api/gsm/call-started → sends CALL_STARTED command over /ws/cmd
     call-ended.ts        POST /api/gsm/call-ended   → sends CALL_ENDED command over /ws/cmd
     send-dtmf.ts         POST /api/gsm/send-dtmf    → sends SEND_DTMF command over /ws/cmd
     status.ts            GET  /api/gsm/status        → polls device liveness, sims[], isServiceActive, isTestActive
-    commands.ts          POST /api/gsm/commands      → proxies START_SERVICE/STOP_SERVICE/START_TEST/STOP_TEST/SET_GAIN
+    commands.ts          POST /api/gsm/commands      → generic command proxy to /api/commands
+    send-audio-chunk.ts  POST /api/gsm/send-audio-chunk → legacy AUDIO_CHUNK proxy; Android currently ignores this command
     logs.ts              GET  /api/gsm/logs           → proxies last 50 server log lines
 ```
 
@@ -1208,7 +1228,7 @@ docs/realtime-audio/
 - Use `set_mixer_ctl` through `RootUtils.setMixerElem()` when an indexed element or multiple values are required; retain the `tinymix` fallback for builds without the binary. Do not infer a control's element count from the old tinymix `BOOL 2` display.
 - To rebuild set_mixer_ctl: `NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh`
 - set_mixer_ctl is unpacked from assets by GsmService.onCreate() — do not hardcode /data/local/tmp paths
-- SERVICE/TEST audio modes are started only by frontend commands — never auto-start on launch
+- SERVICE-ready state starts when the command WebSocket connects; TEST starts explicitly by frontend command
 - `SERVICE_STARTED` event uses retry loop (10s, 300ms poll) — do not remove it
 - `stateProvider` lambda in `CommandWebSocketClient` carries live `isServiceActive`/`isTestActive`
 - Trailing lambda in Kotlin attaches to the LAST parameter — always use named args for non-last lambdas

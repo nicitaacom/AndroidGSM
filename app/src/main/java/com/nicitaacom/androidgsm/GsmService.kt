@@ -249,7 +249,7 @@ class GsmService : Service() {
                     val source = intent.getStringExtra(EXTRA_MIC_SOURCE) ?: "browser"
                     val useBrowser = source != "phone"
                     AudioWebSocketHandler.useBrowserMicUplink = useBrowser
-                    // Uplink is now pcmC0D19p direct write — stop/restart playback to toggle source
+                    // Legacy source selector only: browser PCM injection is disabled during carrier calls.
                     if (callController.isCallActive) {
                         Thread {
                             if (useBrowser) {
@@ -616,9 +616,9 @@ class GsmService : Service() {
             phoneStateListener = object : PhoneStateListener() {
                 override fun onCallStateChanged(state: Int, phoneNumber: String?) {
                     when (state) {
-                        // OFFHOOK: do NOT touch audio mode here — GsmDialer's setCallConnectedCallback
-                        // owns MODE_IN_CALL + speakerphone setup. Overriding it here caused the
-                        // speakerphone to be flipped off, silencing GSM audio capture.
+                        // OFFHOOK: do NOT touch audio mode here — CallController owns MODE_IN_CALL
+                        // setup. It leaves speakerphone routing to Telecom/HAL so an external
+                        // headset microphone route is not overridden.
                         TelephonyManager.CALL_STATE_IDLE -> {
                             log("PhoneStateListener: IDLE")
                             // Safety net: if GsmDialer callback didn't fire (edge case), clean up.
