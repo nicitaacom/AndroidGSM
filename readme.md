@@ -538,6 +538,10 @@ nextPlayTime += chunkDuration
    She gives up or the ring times out → onCallRemoved → INCOMING_CALL_ENDED + CALL_REPORT type "missed". The ring set up
    no audio, so teardownCall's CALL_ENDED never comes for it.
    [Answer] after the ring went away → handleAnswerCall sends CALL_ENDED, the laptop drops "Answering..."
+   Android dials nothing while a call rings ("can not dial as call state with RINGING", 26.11.2026 10:22:07), so a dial
+   due under an ignored ring waits on the laptop: CALL_STATE holds callState "ringing" + ignoredNumber. Its
+   [End ring · dial] → REJECT_CALL → handleRejectCall → rejectRingingCall → Call.reject - the caller hears "busy" - the
+   only reject, and only on that click (outreach-tool plan-07 task 15)
 
 4. She rings while a call is on (call waiting): onCallAdded keeps the active call as currentCall and holds the new one
    as ringingCall; its end sends INCOMING_CALL_ENDED (never CALL_ENDED) so the active call's audio stays up.
@@ -979,7 +983,7 @@ Android → server:
 
 Server → Android:
 ```json
-{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
+{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|REJECT_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
 ```
 
 ## Audio format
