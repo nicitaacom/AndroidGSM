@@ -61,7 +61,7 @@ class CallController(
     // long (2026-11-02: "ringing while music plays does nothing", the music paused at the dial).
     private val callAnsweredSent = AtomicBoolean(false)
 
-    // Browser-driven calls (CALL_STARTED over /ws/cmd) keep the phone itself quiet — the operator
+    // Browser-driven calls (CALL_STARTED over the command channel) keep the phone itself quiet — the operator
     // listens in the browser (see applyPhoneAudibility). A call dialed or answered on the phone
     // stays audible like in any dialer. Set in handleCallStarted, cleared in teardownCall.
     @Volatile private var browserDrivenCall = false

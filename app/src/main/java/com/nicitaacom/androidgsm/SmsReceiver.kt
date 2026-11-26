@@ -9,7 +9,7 @@ import android.telephony.TelephonyManager
 
 /**
  * A customer's STOP reply (plan-01-dbr-initial-arch section 3.4): the number goes on the phone's own list at once
- * (SmsOptOutList), then the running service reports SMS_OPT_OUT over /ws/cmd so outreach-tool's user DB learns it
+ * (SmsOptOutList), then the running service reports SMS_OPT_OUT over the command channel so outreach-tool's user DB learns it
  * too. A manifest receiver - it fires with the service down as well, the list is what matters then.
  */
 class SmsReceiver : BroadcastReceiver() {

@@ -160,8 +160,9 @@ function toFadedInChunk(chunk: Float32Array, tail: Float32Array) {
 
 /**
  * Resample a Float32Array buffer to the requested rate by averaging each source interval.
- * The current TEST uplink requests 8 kHz. Live carrier-call uplink uses Telecom's selected
- * mic route; direct browser PCM injection into the CS call is disabled.
+ * The browser mic packet path (TEST and optional duplex-validation mode) requests 8 kHz.
+ * Live carrier-call uplink uses Telecom's selected mic route; direct browser PCM injection
+ * into the CS call is disabled.
  */
 function downsampleTo(buffer: Float32Array, inputSampleRate: number, destRate: number): Float32Array {
   if (inputSampleRate === destRate) return buffer
@@ -454,9 +455,8 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
   // them, so the ringback burst scheduled up to SCHEDULE_AHEAD_S ahead does not play after his hang-up
   const scheduledSourcesRef = useRef(new Set<AudioBufferSourceNode>())
 
-  // Drains the rx queue and schedules all available chunks into the AudioContext
-  // timeline up to SCHEDULE_AHEAD_S ahead of current time. Called on every new
-  // chunk arrival — no polling timer needed.
+  // Drains the rx queue and schedules available chunks into the AudioContext timeline
+  // up to SCHEDULE_AHEAD_S ahead. Called on frame arrival and by the 20ms heartbeat.
   const drainAndSchedule = () => {
     const context = audioContextRef.current
     if (!context || !isPlayoutRunningRef.current) return
@@ -470,7 +470,7 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
     // behind current time — the latter happens after a ringback silence gap: the silence
     // is NOT sent as PCM, so no chunks arrive for 4s, nextPlayTimeRef stays wherever the
     // last tone chunk ended, and by the time the next tone burst arrives it is in the past.
-    // Re-anchoring in that case gives the new burst a clean 150ms buffer start with no click.
+    // Re-anchoring in that case gives the new burst the configured 400ms buffer start with no click.
     if (nextPlayTimeRef.current === 0 || nextPlayTimeRef.current < context.currentTime) {
       if (nextPlayTimeRef.current !== 0) isPlayoutHoleRef.current = true
       nextPlayTimeRef.current = context.currentTime + PLAYOUT_BUFFER_S
@@ -809,7 +809,7 @@ export const useInitGSM = (dtmfTimeoutRef: RefObject<NodeJS.Timeout | null>, end
     setTimeout(() => startMicWhenWsOpen(label, attemptsLeft - 1), 200) // 15 x 200 ms = 3 s max wait
   }
 
-  // a command for the phone: /api/gsm/commands -> the VPS -> the phone's /ws/cmd. Declared before effect 4, which sends
+  // a command for the phone: /api/gsm/commands -> the VPS -> the phone's command channel. Declared before effect 4, which sends
   // GET_CALL_LOG from the socket's open
   const sendCommand = async (type: string, data: Record<string, unknown> = {}) => {
     const tok = deviceTokenRef.current

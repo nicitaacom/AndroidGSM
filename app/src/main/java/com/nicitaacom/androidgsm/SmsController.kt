@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Owns the SEND_SMS command (outreach-tool /dbr SMS blast - plan-01-dbr-initial-arch section 3.3):
  *  - resolves the SIM (subscription id first, then the slot the server read from SIM_LIST)
  *  - hands the text to SmsManager (multipart when it does not fit one SMS)
- *  - reports the radio's own result over /ws/cmd: SMS_SENT | SMS_FAILED { requestId, reason }
+ *  - reports the radio's own result over the command channel: SMS_SENT | SMS_FAILED { requestId, reason }
  * gsm-outreach-tool's POST /api/sms/send waits 30 s for that event. Mirrors CallController.
  *
  * @param context     Service context for SmsManager + the sent-result receiver.

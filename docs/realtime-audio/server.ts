@@ -495,7 +495,7 @@ app.post('/api/commands', async (req, res) => {
 
   if (commands.type !== 'SET_GAIN' && commands.type !== 'AUDIO_CHUNK') serverLog(bearer, 'ℹ️ [api/commands] accepted', { deviceToken, type: commands.type })
 
-  // the call state reaches the browser at once - no wait for the phone to echo the event back over /ws/cmd
+  // the call state reaches the browser at once - no wait for the phone to echo the event back over the command channel
   // dialId = the browser's own id of the dial it starts / ends - a frame of the dial before never ends the new one
   if (commands.type === 'CALL_ENDED') {
     forwardToBrowser(bearer, deviceToken, 'gsm:call-ended', { dialId: commands.data?.dialId })
@@ -546,10 +546,10 @@ app.post('/api/sms/send', async (req, res) => {
   res.json(result)
 })
 
-// Android command WebSocket peers: deviceKey -> WebSocket (/ws/cmd)
+// Android command-channel peers: deviceKey -> WebSocket (/ws/audio?role=android-cmd)
 const androidCmdByDevice = new Map<string, WebSocket>()
 
-// Deliver a command to the Android device over /ws/cmd - no cmd socket = the phone is offline, the command is dropped
+// Deliver a command to the Android device over the command channel - no cmd socket = the phone is offline, the command is dropped
 function sendCommand(bearer: string, deviceToken: string, type: string, data: any = {}) {
   const isLogged = type !== 'AUDIO_CHUNK' && type !== 'SET_GAIN'
   const cmdWs = androidCmdByDevice.get(deviceKey(bearer, deviceToken))
@@ -594,7 +594,7 @@ server.on('upgrade', (req: http.IncomingMessage, socket: any, head: any) => {
  *   dir: 'toAndroid' | 'toBrowser',
  *   codec: 'pcm16',
  *   seq: number,
- *   ts: number, // monotonic milliseconds
+ *   ts: number, // milliseconds; Android uses wall-clock time, browser uses performance.now()
  *   sampleRate: 8000 | 16000, // browser -> Android mic is 8 kHz; phone-codec capture -> browser is 16 kHz
  *   audio: string // base64 payload
  * }

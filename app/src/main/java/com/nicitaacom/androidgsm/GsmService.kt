@@ -526,7 +526,7 @@ class GsmService : Service() {
                 "MUSIC_VOLUME" -> musicPlayer.setVolume((data["percent"] as? Number)?.toInt() ?: 100)
                 "MUSIC_STOP" -> musicPlayer.stop(reason = null)
                 "REBOOT_PHONE" -> rebootPhone()
-                "AUDIO_CHUNK" -> { /* legacy path — audio flows over /ws/audio, not /ws/cmd */ }
+                "AUDIO_CHUNK" -> { /* legacy path — audio flows over the audio channel, not the command channel */ }
                 "SET_GAIN" -> {
                     val mic = (data["micGain"] as? Number)?.toFloat()
                     val playback = (data["playbackGain"] as? Number)?.toFloat()
