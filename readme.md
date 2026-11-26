@@ -7,14 +7,18 @@ Phone = modem. Backend = brain. Frontend controls service lifecycle.
 
 ---
 
-## ⛔ STOP — website-mic uplink on a real GSM call is a FIRMWARE DEAD END (don't go in circles)
+## ⛔ STOP — direct Android PCM injection into a live CS call is a FIRMWARE DEAD END
 
-> Read this before touching kernel/mixer/tinyplay/host-PCM uplink code again.
+> This warning covers WebSocket/AudioTrack/tinyplay PCM injected directly into the modem
+> uplink. It does **not** rule out the firmware-approved Bluetooth HFP mic route below.
+> Read this before touching kernel/mixer/host-PCM injection again.
 > Confirmed on hardware 2026-05-30. Device: Redmi Note 7 (lavender, sdm660, MIUI A10).
 
-**Goal that does NOT work:** feeding the *website's* mic into a live **carrier CS
-(circuit-switched) GSM call** so the remote party hears the website. The remote can
-only ever hear the **phone's own hardware mic** on a CS call.
+**Direct path that does NOT work:** feeding website/WebSocket PCM into a live carrier CS
+call through Android AudioTrack, tinyplay, or a kernel TX tap. The modem firmware does
+not accept arbitrary software PCM on this call path. This does not mean the phone can
+only use its built-in mic: wired/USB headset mics and a Bluetooth HFP mic are
+firmware-approved call input routes.
 
 **Where the wall actually is:** the closed **ADSP firmware**, one layer *below* the
 kernel. It is signed/encrypted — you cannot read, modify, or override it from the OS.
@@ -39,118 +43,153 @@ different session and the firmware refuses to retrofit a TX tap onto it. Enablin
 dormant driver would only inject into its *own* host-PCM session, not the carrier call.
 **No kernel patch can make the DSP say yes.**
 
-### Why every alternative is also walled (the full map — read this, save months)
+### Android-side PCM injection limit and the HFP route
 
-The goal "I speak on the laptop, remote hears me" has exactly **two** technical shapes,
-and **each hits a hard wall.** Neither wall is something you can code around.
+Direct Android software PCM injection is blocked by the ADSP on a live carrier call. A
+firmware-approved Bluetooth HFP microphone route is a working exception for external
+audio; the failure below applies to injection into the modem call path itself.
 
-#### Wall 1 — CS (carrier) call → FIRMWARE wall
-A normal carrier call's mic is hardware-only, owned by the ADSP firmware (proven above).
-Software cannot inject into it. This includes the seductive idea of a **"virtual mic"**:
+#### Android AudioFlinger virtual mic
+The Android AudioFlinger software layer is bypassed by this CS-call modem path. This
+includes the tempting idea of a **"virtual mic"**:
 
-> ❌ **A virtual / software mic does NOT work for a CS call on this phone.**
-> A virtual mic lives in Android's AudioFlinger (software audio layer). A CS call's mic
-> comes from the hardware mic → modem voice DSP, **bypassing AudioFlinger entirely**.
-> So the call never reads the virtual mic. A virtual mic only works for apps that read
-> the mic via AudioFlinger — VoIP apps, recorders, WebRTC — **never a carrier CS call.**
-> "Virtual mic" is just "software mic injection" = the exact thing the firmware blocks.
+> ❌ An Android AudioFlinger virtual mic is not read by this CS call's modem path.
+> That does not prevent a laptop from processing its USB mic in PipeWire and sending it
+> to the phone as the Bluetooth HFP headset mic.
 
-The only way audio enters a CS call's uplink is as a **physical analog mic signal**:
-wired headset mic, Bluetooth (HFP) headset mic, or acoustic (speaker → phone mic).
+The accepted CS-call inputs are firmware-approved mic routes: the phone mic, wired/USB
+headset mic, and Bluetooth HFP/SCO mic. HFP carries digital audio; it is not an analog
+mic connection. The user has confirmed that a USB mic on the laptop reaches the remote
+party through the phone's HFP route.
 
-#### Wall 2 — VoIP call → PROVIDER / KYC wall
-A VoIP/SIP call's audio DOES go through AudioFlinger, so a virtual mic WOULD work.
-But to place a VoIP call to a **real phone number** (PSTN) you need a provider with a
-carrier relationship — and that's a regulated, KYC-gated activity. Confirmed dead ends
-(months of attempts, 2026):
-- **Twilio** — works technically but too expensive for the use case.
-- **Telnyx** — KYC via Onfido; rejects every passport tried (own + friends'). No KYC → no service.
-- **Dial9 / many UK SIP providers** — require a **UK proof-of-address**.
-- **Betamax/Voipbuster-family, misc cheap providers** — registration rejected / sign-up broken.
-- General truth: cheap + no-KYC + PSTN-origination basically **does not exist**, because
-  the phone network legally won't let an unverified stranger originate calls. The KYC
-  *is* the wall, not the software.
+#### Alternative architecture (not the current route)
+A VoIP/SIP call can expose audio to app-level processing, but AndroidGSM's current call
+path is the carrier SIM call plus Bluetooth HFP. No VoIP provider, SIP trunk, modem, or
+gateway route is implemented here. Do not treat browser/WebSocket PCM as connected to the
+live carrier-call uplink.
 
-#### The asset you already have: your UK SIM passed KYC
-You already cleared verification once — when you got the **UK SIM**. That SIM is your
-only KYC-free PSTN credential. So the realistic exits all route **through that SIM**,
-just in hardware where the call audio is *software-accessible* (not firmware-locked):
+#### Confirmed laptop USB mic over Bluetooth HFP (2026-11-26)
 
-| Exit | KYC? | Buy? | Virtual mic works? | Notes |
-|---|---|---|---|---|
-| **This phone, CS call + physical mic feed** (wired headset / BT / acoustic) | none | cable/host near phone | no — analog only | works today; audio must be physically beside the phone |
-| **USB LTE modem (Quectel EC25 / SIMCom A7600) with the SIM** | none (uses your SIM) | ~$30–60 module + host | ✅ yes (call audio over USB-audio) | self-hosted, no firmware wall; needs hardware near the SIM |
-| **VoIP↔GSM gateway box (GoIP / Yeastar TG) with the SIM** | none (uses your SIM) | ~$40–100 box | ✅ yes (SIP ↔ GSM) | most plug-and-play; the commercial version of this project |
-| Self-hosted Asterisk/FreeSWITCH + **paid/KYC SIP trunk** | YES (the wall) | trunk cost | ✅ yes | blocked by Wall 2 above |
+The current working external-mic route is: pair the **phone to the laptop** over Bluetooth,
+enable **Phone calls** for that pairing, and speak into a USB microphone/headset connected
+to the laptop. Telecom routes the carrier call over HFP, and the remote party hears the
+laptop mic. This was confirmed in a live call. Keep the USB headset connected to the
+laptop by USB; it does not need to be paired to the laptop over Bluetooth.
 
-**Bottom line:** on *this phone*, for a *CS call*, there is **no software-only fix** —
-not kernel, not mixer, not virtual mic. Either feed analog audio physically into this
-phone, or move the SIM into a USB-modem / gateway box where the audio is software. Both
-keep your UK number and need **no provider KYC.**
+On this Linux laptop, `tools/hfp_speech_uplink.sh` can apply host-side DSP to the USB mic
+before PipeWire sends it over HFP. That is an outgoing-only prototype, not a WebSocket
+bridge and not Android call-PCM processing. The user reported one subjective improvement
+after a helper run (N=1); effectiveness is not established. Windows 10 endpoint behavior
+and a packaged cross-platform DSP route are not verified.
 
-#### ✅ THE EXIT THAT WORKS: Bluetooth HFP mic (proven on hardware 2026-05-30)
-When a Bluetooth headset (HFP) connects during a live CS call, the **modem/DSP itself
-reroutes the call mic from the phone mic to the BT SCO mic** — a *firmware-blessed*
-route (unlike VSS_IVPCM, which the firmware rejects). Confirmed in the live mixer during
-an active VoiceMMode2 call:
-```
-VoiceMMode2_Tx Mixer INT3_MI2S_TX_MMode2   Off Off   ← phone hardware mic: OFF
-VoiceMMode2_Tx Mixer SLIM_7_TX_MMode2      On  Off   ← BT HFP/SCO mic: ON
-```
-A real BT headset's mic was confirmed audible to the remote party. **The audio on that
-SCO channel doesn't have to come from a physical headset mic** — it's whatever device
-acts as the BT HFP headset.
+When HFP is selected, the laptop receives call downlink over Bluetooth. Android's
+`VOC_REC_DL` capture is a separate codec path and is not the source of that HFP audio;
+the app suppresses duplicate browser playback for headset routes. Earlier plans for a
+remote Raspberry Pi/BlueZ HFP bridge are not implemented and are not the current setup.
 
-**Plan (website mic → remote, no KYC, no firmware patch, no root mixer):**
-1. Small always-on Linux host **beside the UK phone** (BT is local-range): Pi / mini-PC / old laptop.
-2. Host runs BlueZ as a **Bluetooth HFP headset/audio-gateway** the phone routes call audio to → it owns the SCO mic channel (= `SLIM_7_TX` into the call).
-3. Website mic (browser, DE) → existing `/ws/audio` → VPS → UK-side host → injected as the BT HFP SCO "mic" → phone → CS uplink → remote hears the laptop.
-4. Downlink already works via tinycap (or take it from the same BT SCO speaker channel).
+## Confirmed laptop USB mic over Bluetooth and current tests (2026-11-26)
 
-The firmware auto-selects `SLIM_7_TX` when BT HFP is the active call-audio device — **no
-manual tinymix/set_mixer_ctl needed.** See memory `bt-hfp-uplink-works.md`.
+The user confirmed that pairing the phone to the laptop, enabling **Phone calls**,
+and speaking into a USB microphone/headset connected to the laptop carries their
+voice to the remote party. Quiet word endings and consonants still get cut off: for
+example, “sometimes” may be heard as “sometime” or “sometim”. Testing the app mic
+gain at 0%, 50%, and 100% did not fix this. Keep VoLTE off, as the user reports it
+sounds worse.
 
-##### UK-side host: Raspberry Pi (decided 2026-05-30; future build, not done yet)
-The "fake headset" that injects WS audio as the BT mic must be a **programmable** BT
-device next to the phone — a real headset can't (it only sends its own mic; you can't
-feed a stream into it). Options weighed:
-- ❌ Dumb BT headset — closed appliance, no audio-in.
-- ❌ Spare Android (5.2) — Android won't let an app replace the BT HFP mic stream (closed
-  BT stack/HAL, no API, not even rooted). Wired-cable variant could play audio out its
-  jack, but 5.2 is too fragile for the WS-receiver app.
-- ✅ **Raspberry Pi** — full BlueZ/audio control, no vendor lock. The right host.
+In one subsequent test after the host DSP helper was started, the user thought the
+remote party heard them noticeably better, but not perfectly. The user is unsure whether
+the helper caused the change and considers this one subjective test only (N=1); they
+want 100 tests before treating improvement as established. There is no controlled A/B
+result or 100-test result yet.
 
-**Cost case (Pi beats every PSTN provider, and isn't KYC-blocked):**
+The user has now also reported a separate **received-audio/downlink** problem: when the
+remote person says “sometimes”, the user hears “sometim”; word endings and some words
+are cut off. This is the opposite direction from the laptop-mic uplink. The helper below
+does not process incoming HFP audio, and no receive-side fix has been applied.
 
-| | One-time | Ongoing | Year 1 | Then/yr |
-|---|---|---|---|---|
-| **Phone + Raspberry Pi setup** | ~$50 phone + ~$40 Pi + ~$10 ship ≈ **$100** | ~$15/mo SIM | **≈ $250** | **≈ $150** |
-| Twilio / Telnyx / etc. | — | — | **> $500** | > $500 |
-| | | | | *and KYC-blocked (Onfido rejects, UK address required)* |
+`tools/hfp_speech_uplink.sh` is a **Linux-only PipeWire test helper**. It processes the
+selected USB mic with FFmpeg, writes it to a temporary PipeWire sink, and exposes that
+sink's monitor as the virtual default capture source `androidgsm_mic`.
+Its current test curve uses an 80 Hz high-pass, a -3 dB cut at 250 Hz, +2.5 dB at
+2.5 kHz, +2 dB at 3.6 kHz, +3 dB at 4.8 kHz, 2:1 upward compression with a 300 ms
+release, and a limiter. It has no gate or denoiser; quiet sounds and room noise will
+both be raised. The 300 ms value is compressor release time, not 300 ms of added audio
+latency; end-to-end latency has not been measured. The helper sets `androidgsm_mic` as
+the default source and, on Ctrl+C, restores the previous default and unloads its
+temporary modules. Use `tools/hfp_speech_uplink.sh --list` to select the USB mic, then
+run `tools/hfp_speech_uplink.sh <USB_MIC_SOURCE>` during a call. A PipeWire graph
+snapshot showed the processed virtual mic connected to the phone's HFP output node, but
+the reported quality change is still only one subjective test. This helper processes
+uplink only; it does not change Android call audio or the incoming HFP stream. Windows
+10 or product integration has not been verified. After that test, the helper was stopped
+with Ctrl+C and the previous default USB microphone source was restored.
 
-Plus: keeps your UK number, your already-verified SIM, and needs no provider sign-up.
-Build steps (BlueZ HFP role, SCO codec, audio injection) are open for the next session.
+## Phone call clarity test (2026-11-26)
 
-##### Works-today fallback (phone local in DE, no Pi yet)
-Until the Pi-in-UK setup is built, you can already use this **right now** with the phone
-in front of you in DE. The goal "remote hears me, not just the phone mic" is met by
-making *your* voice the phone's mic directly — two ways:
-1. **Wired USB-C mic:** plug a **USB-C mic** (or a USB mic via a USB-C adapter) into the
-   phone and talk into that instead of the laptop. It registers as a USB Audio Class
-   (UAC) input and the firmware routes it via `USB_AUDIO_TX_MMode2` (seen in the mixer
-   dump) — same firmware-blessed external-mic path. Skips the laptop entirely. (Not the
-   3.5mm jack — a USB-C / USB mic.)
-2. **Bluetooth (no Frankenstein phone-holder rig):** connect the small **Lenovo
-   thinkplus** BT earbuds to the phone and **talk into the RIGHT earbud's mic** — proven
-   above to route into the call uplink (`SLIM_7_TX`). Lets you talk hands-free without
-   holding the phone to your face.
-
-These are the same firmware-blessed mic path the Pi plan uses — just with you physically
-next to the phone instead of a Pi bridging your laptop audio over the internet.
-
-**What still works as-is:** downlink (remote → website via tinycap on MultiMedia1),
-and `placeCall` with `EXTRA_PHONE_ACCOUNT_HANDLE` in Bundle. Full history below under
-"Browser mic uplink" / "Iterations to use website's mic" (kept for the record).
+- **Keep VoLTE off.** The user has compared it both ways and reports that VoLTE makes the
+  call sound worse. Do not recommend enabling it as a voice-clarity fix. The setting was
+  briefly enabled for diagnosis and restored to off (`volte_vt_enabled=0`).
+- The remote party hears the user, but reports missing speech at the beginning and end
+  (about 0.4 seconds each) and lost consonants. Reported examples: “Bekommen Sie viele
+  Emails?” sounds like “ekommen e iele emais?”; “Sind Sie Inhaberin?” sounds like
+  “ind i Ihanbe”. The /t/ and /l/ are especially hard to hear. Slowing down at the ends
+  of sentences makes the voice quieter, and those quiet tails are then dropped. In an
+  earlier raw-path test, “Es geht um die Emails” lost the final /s/ in three attempts
+  and was heard as “Es geht um die Email”. A later single host-helper test was reported
+  as noticeably better but still imperfect; see the N=1 status above.
+- This points toward low-level speech being suppressed (voice activity detection or noise
+  reduction is a possibility, not yet confirmed). An 18 kHz boost is outside telephone
+  speech bandwidth: narrowband handsets use about 300–3400 Hz, while wideband handsets
+  extend to roughly 8 kHz ([ITU-T P.310](https://www.itu.int/dms_pubrec/itu-t/rec/p/T-REC-P.310-200906-I%21%21SUM-HTM-E.htm),
+  [ITU-T P.311](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-P.311-201103-I%21%21PDF-E&lang=e&type=items)).
+  The current host helper covers 2.5–4.8 kHz and does not use a gate or denoiser. One
+  observed HFP session used mSBC; codec negotiation may vary between calls.
+- The live carrier-call uplink uses the phone/headset microphone through the Qualcomm
+  voice DSP. The Kotlin high-pass filter in `AudioWebSocketHandler` is on the app's
+  separate AudioRecord/test path; it does not process this carrier-call uplink. An EQ or
+  compressor added only to that PCM path will not fix these calls.
+- **Never ask the user to use the phone's built-in microphone.** The user will use the
+  laptop mic or headphones and has explicitly rejected handset-mic testing. Keep VoLTE
+  off; the user reports it makes calls worse.
+- The browser PCM over WebSocket is not connected to the live carrier-call uplink. The
+  Android code disables that injection path because direct PCM injection crashed this
+  device, and the recorded investigation found the live CS voice DSP rejected a TX tap.
+  DSP applied only to browser PCM therefore cannot improve what the recipient hears on
+  the current call route.
+- The installed `Mic vol` change affects codec handset/wired-mic controls only; it does
+  not affect a Bluetooth HFP headset mic. The user tested with laptop/headset audio and
+  reports no improvement, so do not treat that build as an audio-quality fix.
+- AndroidGSM asks Telecom to use the Bluetooth call route when an HFP route is
+  available. The user confirmed a live call with the phone paired to the laptop and the
+  laptop's USB mic carrying their voice to the remote party. The HFP route works; the
+  user has reported clipped word endings in both sent and received speech.
+- This app-side change selects the HFP mic; it does not process that mic's PCM. The modem
+  accepts the HFP mic as a firmware-approved physical source, while the app cannot insert
+  WebSocket PCM into the live CS uplink. Uplink DSP must run before the laptop sends its
+  mic over HFP; downlink DSP would need to process audio after the laptop receives it.
+  The Linux-only prototype in `tools/hfp_speech_uplink.sh` is not a
+  Blueman requirement or a Windows solution; the intended cross-platform DSP/endpoint
+  integration belongs in outreach-tool and still needs to be specified and verified.
+- Pair the **phone** to the laptop and enable **Phone calls** for that device. Keep the USB
+  headset connected to the laptop as its mic; do not pair the USB headset to the laptop
+  over Bluetooth. The Crusher headset is not part of the laptop-mic path.
+- Routing a live call to HFP also moves downlink audio away from the phone's `VOC_REC_DL`
+  earpiece capture. The browser's current downlink stream can therefore go silent while
+  the laptop receives the call audio over Bluetooth; the outreach-tool integration must
+  account for that if browser playback is required.
+- Host check on 2026-11-26: Kali has PipeWire 1.2.6 and FFmpeg PulseAudio/PipeWire I/O.
+  The route is confirmed on this Linux laptop. Windows 10 endpoint behavior remains
+  unverified.
+- The mic-gain path now reads and writes the codec's `DEC1..DEC5 Volume` controls with
+  the bundled `set_mixer_ctl` helper; the earlier `tinymix` calls did not reliably work
+  in the rooted MIUI shell. This is a controllable gain path, not a confirmed audio
+  quality fix. Bluetooth mic gain remains outside the phone's codec controls.
+- Installed via ADB on 2026-11-26 at 19:52:53: debug build
+  `26-11-26-1.1c3` (`versionCode=26112601`). The app process started and logged that
+  `set_mixer_ctl` was ready; VoLTE remained off (`volte_vt_enabled=0`). The user later
+  confirmed the HFP laptop/USB-mic route. The one subjective improvement report was
+  after the host helper, not an Android DSP change. This APK selects the route and does
+  not process either HFP audio direction.
 
 ---
 
@@ -336,14 +375,11 @@ WebSocketAudioClient    OkHttp WS; sends registration packet on open; routes com
                           website plays them at double speed (outreach-tool Dialer plan-09 task 15).
 
 RootUtils               su -c with 3s timeout + stream-draining threads.
-                        Uses set_mixer_ctl native binary (assets/set_mixer_ctl, arm64 ELF)
-                          to write individual BOOL element indices via SNDRV_CTL_IOCTL_ELEM_WRITE,
-                          bypassing broken mixer_ctl_get_array in MIUI's tinyalsa.
-                        enableIncallMusicCapture(): sets MultiMedia1 Mixer VOC_REC_DL slots 0+1
-                        disableIncallMusicCapture(): clears both slots.
-                        enableIncallMusicInjection(): sets Incall_Music Audio Mixer MM1/MM5
-                          slots 0+1 (VoiceMMode1+VoiceMMode2), mutes hardware mic TX.
-                        disableIncallMusicInjection(): clears above, restores mic TX.
+                        Uses the bundled set_mixer_ctl helper for named mixer reads and
+                          indexed writes (including multiple values in one ioctl); retains
+                          tinymix fallback when the native helper is unavailable.
+                        VOC_REC_DL and Incall_Music helper methods remain in source, but
+                          Android PCM injection is disabled in live CS-call playback.
                         nativeBinDir: set by GsmService.onCreate() after unpacking asset.
 
 AudioStreamHandler      LEGACY — not used in call path. Kept for reference.
@@ -351,9 +387,10 @@ AudioStreamHandler      LEGACY — not used in call path. Kept for reference.
 
 ---
 
-## How GSM call audio gets to the browser
+## GSM call audio paths
 
-This was the hardest problem. Here's the full path and why each approach was needed.
+This section describes the current phone-codec and Bluetooth HFP routes and the older
+browser PCM experiments.
 
 ### The problem
 
@@ -364,43 +401,32 @@ Android's AudioFlinger (the normal Java audio system). This means:
 - `AudioRecord(REMOTE_SUBMIX)` — taps AudioFlinger output, but GSM audio never goes through AudioFlinger during a call → pure silence (RMS 0.00004)
 - `AudioManager.setSpeakerphoneOn(true)` during a call — Telecom overrides it back to earpiece
 
-### The solution: tinycap + set_mixer_ctl as root subprocesses
+### Current call audio routes
 
-The GSM downlink audio IS available at the ALSA kernel level via a Qualcomm mixer route.
-The uplink (browser mic → remote party) requires enabling a second mixer route.
+The modem call path is owned by the Qualcomm voice DSP and bypasses Android AudioFlinger.
+`AudioRecord(VOICE_CALL)` cannot capture it with ordinary app permissions, and Android
+`AudioTrack`/WebSocket PCM is not injected into the live CS uplink.
 
-Both routes have **2-slot BOOL controls** (slot 0 = VoiceMMode1, slot 1 = VoiceMMode2).
-The device's `tinymix` binary cannot set slot 1 due to a broken `mixer_ctl_get_array` in
-MIUI's tinyalsa build. We ship a native `set_mixer_ctl` binary (compiled with NDK r27 against
-the kernel's `sound/asound.h`) that calls `SNDRV_CTL_IOCTL_ELEM_WRITE` directly per element index.
+**Downlink (remote party → operator):**
 
-**Downlink (remote party → browser):**
-```
-set_mixer_ctl 0 'MultiMedia1 Mixer VOC_REC_DL' 0 1   # VoiceMMode1
-set_mixer_ctl 0 'MultiMedia1 Mixer VOC_REC_DL' 1 1   # VoiceMMode2
-tinycap /proc/self/fd/1 -D 0 -d 0 -c 1 -r 16000 -b 16
-```
-`VOC_REC_DL` taps the GSM call's receive path into MultiMedia1's ALSA capture device.
-tinycap writes a 44-byte WAV header then raw PCM16 mono 16kHz to stdout.
-The app reads stdout, skips the WAV header, and streams 320-sample (20ms) chunks.
+- With the phone's codec/earpiece route, root `tinycap` reads the MultiMedia1 capture path
+  selected by `VOC_REC_DL`, then Android streams captured PCM to the browser.
+- With a Bluetooth HFP route, Telecom sends the call audio over Bluetooth to the laptop.
+  `CallController.applyAudioToBrowser()` disables the duplicate browser playback path for
+  a headset route; the laptop plays the downlink through its selected output device.
+  The user reports that this received audio also has clipped word endings. The current
+  laptop-mic helper does not process this downlink.
 
-**Uplink (browser mic → remote party):**
-```
-set_mixer_ctl 0 'Incall_Music Audio Mixer MultiMedia1' 0 1   # VoiceMMode1
-set_mixer_ctl 0 'Incall_Music Audio Mixer MultiMedia1' 1 1   # VoiceMMode2
-set_mixer_ctl 0 'Incall_Music Audio Mixer MultiMedia5' 0 1   # (MIUI may route to MM5)
-set_mixer_ctl 0 'Incall_Music Audio Mixer MultiMedia5' 1 1
-# also Incall_Music_2 variants for both MMode slots
-```
-`Incall_Music Audio Mixer` routes MultiMedia1/5 AudioTrack playback into the GSM TX uplink.
-Browser mic PCM arrives via WebSocket → Android `AudioTrack` (USAGE_MEDIA) → MultiMedia1 →
-voice DSP TX path → remote party.
-Hardware mic TX is muted while injection is active.
+**Uplink (operator → remote party):**
 
-**Step 3 — Stream to browser:**
-```
-raw PCM16 → base64 → WebSocket JSON → server.ts → browser WebSocket → AudioContext
-```
+- The modem uses its firmware-selected mic route: phone mic, wired/USB headset, or Bluetooth
+  HFP mic. The user confirmed that a USB mic connected to the laptop is carried to the
+  remote party when the phone is paired to the laptop with **Phone calls** enabled.
+- In live CS-call mode, `AudioWebSocketHandler.startAudioPlayback()` returns before creating
+  an `AudioTrack` or tinyplay PCM writer. Direct host-PCM/WS injection is disabled because
+  it is firmware-blocked and the attempted tinyplay path panicked this device.
+- The Linux-only `tools/hfp_speech_uplink.sh` processes the laptop USB mic before PipeWire
+  sends it over HFP. Its quality has one subjective positive report (N=1), not a verified fix.
 
 **Why not `REMOTE_SUBMIX`?**
 On Qualcomm sdm660 (Xiaomi Redmi Note 7), GSM audio goes:
@@ -414,20 +440,23 @@ It never enters AudioFlinger, so REMOTE_SUBMIX sees nothing. Confirmed via RMS l
 `AudioManager.setSpeakerphoneOn(true)` sets route momentarily, but `TelephonyManager`
 immediately overrides it back to earpiece during an active call. Not reliable.
 
-**Why not standard tinymix?**
-The 2-slot BOOL controls (`Incall_Music Audio Mixer`, `VOC_REC_DL`) require writing each
-element index separately. MIUI's tinyalsa `tinymix` calls `mixer_ctl_get_array` which fails
-on this device with "Failed to mixer_ctl_get_array" — slot 1 (VoiceMMode2) is always left Off.
-The `set_mixer_ctl` binary bypasses this by using the raw `SNDRV_CTL_IOCTL_ELEM_WRITE` ioctl.
+**Mixer helper status**
+`RootUtils` uses the bundled `set_mixer_ctl` executable to read named controls and write
+indexed values. The executable is bundled in `app/src/main/assets` and unpacked by
+`GsmService`; a `tinymix` fallback remains for builds where it is unavailable. An earlier
+claim that live-call PCM injection failed because the kernel ignored a VoiceMMode2 slot
+write was incorrect. The recorded direct-PCM failure is the ADSP rejecting the TX tap;
+see the correction at the top of this README.
 
-### Browser playback quality fix
+### Browser playback quality fix (phone-codec capture route only)
 
 The browser creates an `AudioContext` at its default sample rate (48kHz).
 `createBuffer(1, chunk.length, 16000)` inside a 48kHz context forces the browser to
 upsample 3x using its internal resampler — this caused robotic/crackling artifacts.
 
 Fix: create `AudioContext({ sampleRate: 16000 })` to match the incoming PCM exactly.
-No resampling occurs, audio plays cleanly.
+No resampling occurs on this browser playback path. This does not affect call audio
+received directly by the laptop over Bluetooth HFP.
 
 ### Lookahead scheduler (gapless playback)
 
@@ -464,7 +493,7 @@ nextPlayTime += chunkDuration
 3. Frontend call() → POST /api/gsm/call-started { num, deviceToken, simAccountId, simComponentName }
    → server sends { type:"command", cmdType:"CALL_STARTED", data:{number, simAccountId} } over /ws/cmd
    → GsmService.handleCommand("CALL_STARTED")
-   → RootUtils.enableIncallMusicCapture()  (opens VOC_REC_DL mixer)
+   → RootUtils.enableIncallMusicCapture()  (opens the phone-codec downlink capture path)
    → GsmDialer.startCall(number, simAccountId, simComponentName)
    → TelecomManager.placeCall() with correct PhoneAccountHandle (dual-SIM aware)
    → server: gsm:call-started frame over the browser's /ws/audio (forwardToBrowser) → browser (shows "dialing" state)
@@ -473,31 +502,28 @@ nextPlayTime += chunkDuration
    for an outgoing call it comes right after placeCall(), NOT at the answer)
    → GsmService sets MODE_IN_CALL + speakerphoneOn=true + STREAM_VOICE_CALL=max
    → AudioWebSocketHandler.connect() → /ws/audio
-   → startAudioCapture() → launches tinycap subprocess as root
-   → startAudioPlayback() → AudioTrack (USAGE_MEDIA) ready on MultiMedia1
-   → Thread.sleep(200) → RootUtils.enableIncallMusicInjection()
-        set_mixer_ctl: Incall_Music Audio Mixer MM1/MM5 slots 0+1 = On
-        mute hardware mic TX (VoiceMMode1_Tx/VoiceMMode2_Tx)
-   → the ringback generated for the website keeps playing; tinycap runs but its chunks are held back while
-     the generated tone plays (since 06.11.2026 - before, the network's own ringback came through at the quiet
-     voice volume on top of the generated one: a 2nd "tyyy" 10x lower)
+   → startAudioCapture() → launches tinycap for the phone codec capture route
+   → startAudioPlayback() returns in live CS-call mode; it does not create an AudioTrack
+     or inject browser PCM into the carrier-call uplink
 
 4b. The other side answers → Telecom Call.STATE_ACTIVE (GsmInCallService; the only signal for MIUI
    service numbers like 3311, where OFFHOOK never fires - then it also does step 4)
-   → the generated ringback stops, the downlink chunks flow to the browser
+   → GsmInCallService selects Bluetooth HFP when Telecom reports it as supported
+   → CallController disables duplicate browser audio for headset routes
    → CommandWebSocketClient.sendEvent("CALL_CONNECTED")   (from STATE_ACTIVE only, since 2026-11-02)
    → server: gsm:call-connected frame straight over the browser's /ws/audio (forwardToBrowser)
-   → browser ("answered": call timer, mic, the music rules - "keep music on answer at")
+   → browser updates call state; HFP downlink is heard on the laptop, not through Android PCM capture
 
-5. Audio flows:
-   DOWNLINK: tinycap → raw PCM16 → base64 → /ws/audio → server → browser AudioContext
-   UPLINK:   Browser mic → PCM16 → /ws/audio → server → Android AudioTrack → MultiMedia1
-             → Incall_Music mixer → voice DSP TX → remote party
+5. Audio flows depend on the Telecom route:
+   PHONE CODEC ROUTE: tinycap → raw PCM16 → /ws/audio → server → browser AudioContext
+   HFP ROUTE DOWNLINK: remote party → phone HFP → laptop Bluetooth audio output
+   HFP ROUTE UPLINK: laptop USB mic (optionally processed by the Linux helper) → HFP → phone → remote party
+   Browser/WebSocket PCM is not injected into the live carrier-call uplink.
 
 6. Call ends (either side):
    → TelephonyCallback fires IDLE (via GsmDialer.setCallEndedCallback)
-   → RootUtils.disableIncallMusicCapture()  (VOC_REC_DL slots → Off)
-   → RootUtils.disableIncallMusicInjection() (Incall_Music slots → Off, mic TX restored)
+   → RootUtils.disableIncallMusicCapture()  (legacy VOC_REC_DL indexed values → Off)
+   → RootUtils.disableIncallMusicInjection() clears any legacy mixer injection state
    → RootUtils.unmutePhoneSpeaker()
    → AudioWebSocketHandler stops + disconnects
    → CommandWebSocketClient.sendEvent("CALL_ENDED")
@@ -586,8 +612,10 @@ Frontend clicks STOP TEST:
 ## Gain control
 
 Both volumes are set from the frontend's gear menu — no phone UI sliders (outreach-tool Dialer plan-09 task 6,
-12.11.2026). The browser mic never reaches the remote party on a GSM call (the firmware wall above), so "Mic vol" acts
-on the phone's side.
+12.11.2026). Direct browser/WebSocket PCM is not injected into the live CS call. A laptop
+USB mic can reach the remote party through Bluetooth HFP, but the phone's `Mic vol` control
+does not change that Bluetooth mic level; adjust the host mic or host-side processing for
+that route.
 
 ```
 "Output vol" - how loud the operator hears the lead (useGSMStore.outputVol, 0..4 = 0..400%, 70% by default)
@@ -615,7 +643,7 @@ SET_GAIN { playbackGain: Output vol, ringingGain } (useInitGSM effect 5b), ringi
   → the answer (STATE_ACTIVE) and the teardown set step 0 again - her first words at full level
   → a wired headset: its voice-call stream is the voice path's own volume, so Output vol x ringingGain while it rings
 "Voice Rx Gain" has no read handler and reports its range as 0..-1, so tinymix never takes it (its range check) -
-assets/set_mixer_ctl takes all 3 values in 1 call (`set_mixer_ctl 0 'Voice Rx Gain' 0 <step> -1 20`).
+assets/set_mixer_ctl takes all 3 values in one call (`set_mixer_ctl 0 --set 0 <step> -1 20 -- Voice Rx Gain`).
 
 "Mic vol" - how loud the lead hears the operator (useGSMStore.micVol, 0..4, 100% = the phone's own level)
   → SET_GAIN { micGain } → AudioWebSocketHandler.micGain → CallController.onMicGainChanged() → applyMicGain():
@@ -812,7 +840,12 @@ is created, downlink audio flows.
 
 ---
 
-## Browser mic uplink — why remote party hears nothing (confirmed dead end)
+## Historical direct Android PCM uplink experiments (HFP route works)
+
+> Archived tests of **direct Android PCM injection** only. The later correction at the
+> top of this README establishes that the old "slot-1 write blocked" diagnosis was a
+> misread; the actual firmware rejection is `ADSP_EUNSUPPORTED`. Bluetooth HFP is a
+> separate approved mic route and is confirmed working with a laptop USB mic.
 
 tinyplay writing to pcmC0D19p is the VoiceMMode2 **RX** playback device — it plays audio
 to the phone's earpiece/speaker, NOT into the GSM TX uplink. The `VoiceMMode2_Tx Mixer`
@@ -849,12 +882,16 @@ This proves the slot-1 (VoiceMMode2) block is NOT specific to Incall_Music — i
 2-element BOOL voice-TX kcontrol. The active call uses VoiceMMode2 = slot 1, so no userspace
 write can ever route into it. Single root cause in the kernel ASoC platform driver.
 
-**CONFIRMED DEAD END (userspace): No software TX injection path exists on this device
-(sdm660, MIUI Android 10).** Every 2-slot voice TX control has its slot-1 (VoiceMMode2) write
-silently dropped by the kernel. The only working uplink is MIC: PHONE (hardware mic via
-`INT3_MI2S_TX_MMode2`). Website mic → remote party is not achievable with userspace tools.
+**Corrected conclusion:** direct Android userspace PCM injection to the modem TX path is
+unsupported on this device because the ADSP rejects the live-call TX tap. The earlier
+slot-1/kernel diagnosis in these notes was incorrect (see the correction at the top).
+This conclusion does not apply to firmware-approved external mic routes: Bluetooth HFP
+with a USB mic connected to the laptop is confirmed to carry speech to the remote party.
 
-### Kernel patch route (the real fix)
+### Obsolete kernel-patch proposal (superseded; do not follow)
+
+This proposal was based on the disproven slot-1 diagnosis. A kernel patch cannot make the
+closed ADSP accept a TX tap on a modem-owned CS call.
 
 The slot-1 ELEM_WRITE is dropped in the MSM ASoC routing driver
 (`sound/soc/msm/msm-pcm-routing-v2.c`, function `msm_routing_put_audio_mixer` /
@@ -870,10 +907,11 @@ To fix permanently:
 3. Force the `adm_matrix_map` / `voice_set_route` call for the VoiceMMode2 session.
 4. Build, package as a custom boot image (needs unlocked bootloader), flash.
 
-Once slot 1 commits, the existing `RootUtils.enableIncallMusicInjection()` +
-`AudioTrack(USAGE_MEDIA) → MultiMedia1` path works as originally designed — no app changes needed.
+The proposed `slot 1` fix was never validated and is superseded by the ADSP rejection
+evidence above. Do not use this proposal as a current implementation plan.
 
-**Status: userspace exhausted. Uplink requires a kernel patch + custom boot image.**
+**Current status:** direct PCM injection remains blocked; the confirmed CS uplink route for
+the laptop mic is Bluetooth HFP. No kernel patch is expected to enable direct PCM injection.
 
 ---
 
@@ -883,19 +921,21 @@ Once slot 1 commits, the existing `RootUtils.enableIncallMusicInjection()` +
 GSM audio on sdm660 never enters AudioFlinger during a call. REMOTE_SUBMIX consistently
 returns RMS ~0.000044 (silence). Only tinycap via ALSA MultiMedia1 works.
 
-**Wrong tinymix control (fixed)**
+**Historical direct-PCM and mixer diagnosis (superseded)**
 `Incall_Music Audio Mixer MultiMedia1` was tried first for downlink — it injects MM1 playback
 INTO the call uplink TX, not the reverse. The correct downlink control is `MultiMedia1 Mixer VOC_REC_DL`.
-`Incall_Music Audio Mixer` IS the correct uplink injection control (browser mic → remote party).
+`Incall_Music Audio Mixer` was investigated as a possible uplink control, but the live CS
+call does not accept that browser/AudioTrack PCM route. Do not treat it as an active uplink
+implementation; use the firmware-approved HFP mic route for the laptop USB microphone.
 
-**tinymix broken on MIUI sdm660 for 2-slot BOOL controls (fixed)**
-`Incall_Music Audio Mixer` and `VOC_REC_DL` are 2-slot controls (slot0=VoiceMMode1, slot1=VoiceMMode2).
-MIUI's tinyalsa `tinymix` calls `mixer_ctl_get_array` before writing, which fails on these controls
-with "Failed to mixer_ctl_get_array". Result: slot 1 (VoiceMMode2) is never set — always stays Off.
-Since the active call uses VoiceMMode2, neither capture nor injection worked.
-Fixed: native `set_mixer_ctl` binary in `assets/` uses `SNDRV_CTL_IOCTL_ELEM_WRITE` directly,
-setting each slot by element index without any read-first step. Compiled with NDK r27 against
-`sound/asound.h` from NDK sysroot. GsmService unpacks it to `filesDir` on first run.
+**Mixer helper and corrected slot diagnosis**
+The earlier notes below incorrectly treated a control as a two-slot VoiceMMode1/VoiceMMode2
+control and attributed the direct-injection failure to a dropped slot-1 write. The control
+was `SOC_SINGLE_EXT` (single-element); the displayed “two slots” were a diagnostic
+misinterpretation. The actual direct-PCM failure is the ADSP rejection described at the top.
+The bundled `set_mixer_ctl` helper supports named reads (`--get`) and indexed writes
+(`--set <index> <value...> -- <control name...>`); `RootUtils` retains a `tinymix` fallback
+when the helper is unavailable.
 
 **AudioManager mode conflict (fixed)**
 `startAudioCapture()` was setting `MODE_IN_COMMUNICATION + speakerphoneOn=false`,
@@ -998,11 +1038,21 @@ Chunk size : 320 samples (20ms)
 
 ---
 
-## Iterations to use website's mic (browser mic → remote party uplink)
+## Historical iterations to use website PCM (direct Android uplink injection)
 
-This is the hardest unsolved problem. Summary of every approach tried.
+These archived experiments predate the confirmed laptop USB-mic-over-HFP route and are
+not the current call-uplink design. Their direct PCM injection conclusions do not apply
+to the Bluetooth HFP mic path.
 
-### What we know for certain (from live `tinymix` dump during an active call)
+> The historical notes in this section include a disproven “slot 1 is blocked” diagnosis
+> and claims that PCM injection worked end-to-end. Do not use them as current findings:
+> the live modem-call TX tap was rejected by the ADSP, and Android's live-call playback
+> path now returns before opening the legacy PCM writer. See the corrected summary above.
+
+The following records historical attempts and their former conclusions. It is retained for
+context only; see the current call paths and corrected diagnosis above.
+
+### Historical mixer observations (do not treat the old slot diagnosis as current)
 
 ```
 1689  BOOL 2  Incall_Music Audio Mixer MultiMedia1   On  Off   ← slot 0 = VoiceMMode1 (ON), slot 1 = VoiceMMode2 (OFF)
@@ -1155,7 +1205,7 @@ docs/realtime-audio/
 - Playback channel (`Channel<ShortArray>`) must remain single-consumer — no `scope.launch` per chunk
 - AudioManager mode changes in `AudioWebSocketHandler` must be gated on `!isCallActive`
 - tinycap WAV header is 44 bytes — always skip before reading PCM
-- Never call `tinymix` for 2-slot BOOL controls — use `RootUtils.setMixerElem()` (calls set_mixer_ctl)
+- Use `set_mixer_ctl` through `RootUtils.setMixerElem()` when an indexed element or multiple values are required; retain the `tinymix` fallback for builds without the binary. Do not infer a control's element count from the old tinymix `BOOL 2` display.
 - To rebuild set_mixer_ctl: `NDK=/home/kali/android-sdk/ndk/android-ndk-r27c ./native/set_mixer_ctl/build_arm64.sh`
 - set_mixer_ctl is unpacked from assets by GsmService.onCreate() — do not hardcode /data/local/tmp paths
 - SERVICE/TEST audio modes are started only by frontend commands — never auto-start on launch

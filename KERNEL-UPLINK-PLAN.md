@@ -1,15 +1,18 @@
-# Kernel Uplink Fix — Handoff Plan
+# Kernel Uplink Fix — Archived Direct-PCM Investigation
 
-> Goal: make the **remote GSM party hear the website's mic** on Xiaomi Redmi Note 7
-> (lavender, sdm660, MIUI Android 10).
+> This plan is about injecting Android/WebSocket PCM directly into the modem's carrier-call TX path.
+> That path remains blocked by the ADSP. This is **not** a statement that the phone mic is the
+> only usable source: a laptop USB mic over Bluetooth HFP is now confirmed to reach the remote party.
+> See the current status in `readme.md`; the historical investigation below is retained for context.
 
 ---
 
-## ⛔ FINAL CONCLUSION (2026-05-30): KERNEL PATH IS A DEAD END — PIVOT TO VoIP/SIP
+## ⛔ Direct kernel PCM injection conclusion (2026-05-30)
 
 Injecting the website mic into a **live carrier CS (circuit-switched) GSM call** is
 **blocked in the closed ADSP firmware**, one layer below the kernel. No kernel patch
-can fix it. Hardware-proven this session. Do NOT spend more time on kernel uplink.
+can fix direct PCM injection. Hardware-proven this session. Do NOT spend more time on
+kernel uplink injection. This does not block the separately confirmed Bluetooth HFP mic route.
 (Full reasoning also at the top of `readme.md` under "STOP".)
 
 ### The airtight proof (flashed injector kernel, live VoiceMMode2 call)
@@ -26,16 +29,23 @@ vmm2_inj: start_vocpcm failed -38                         ← FIRMWARE refused
    (`msm-pcm-host-voice-v2.c`, dormant — no "VoiceMMode2 HOST TX" in `/proc/asound/pcm`).
 4. Enabling that driver injects into its OWN session, not the carrier CS call. Dead end.
 
-### ✅ PIVOT — realistic working architecture
-Use a leg through AudioFlinger (injectable): **VoIP/SIP call leg** (AudioRecord/AudioTrack,
-no root/kernel) or **server-side SIP trunk** (provider dials the GSM number). Downlink
-(tinycap) and `placeCall` (no handle) unaffected.
+### Current status (2026-11-26)
 
-**Everything below is the historical investigation that led here — kept for the record.**
+- Direct Android/WebSocket PCM injection into the live CS call remains unsupported.
+- The user confirmed the phone can route the carrier call over Bluetooth HFP to the laptop;
+  a USB mic connected to the laptop reaches the remote party through that HFP path.
+- `tools/hfp_speech_uplink.sh` is a Linux-only outgoing-mic DSP experiment. One user report
+  described noticeably better speech, but it is subjective and only one test; no fix is
+  established. The user wants 100 tests before drawing a conclusion. They also report
+  clipped word endings in received HFP audio. The helper does not process downlink.
+- VoIP/SIP remains an alternative if a separate software-controlled call leg is wanted; it
+  is no longer the only proposed route for using a laptop mic with the SIM call.
+
+**Everything below is the historical direct-PCM investigation — kept for the record.**
 
 ---
 
-## TL;DR of where we are
+## Historical status during the initial investigation (superseded; not current guidance)
 
 - **Call connects** ✅ (placeCall with NO PhoneAccountHandle — see [[placecall-no-handle]]).
 - **Downlink** (remote → website): tinycap runs but captures silence (rms≈0). Separate issue.
@@ -45,7 +55,14 @@ no root/kernel) or **server-side SIP trunk** (provider dials the GSM number). Do
 - **MAJOR DISCOVERY (this session):** the long-held assumption that the kernel "silently drops
   slot-1 (VoiceMMode2) writes" is **WRONG**. The kernel control is single-element. See below.
 
-## The kernel discovery (read this carefully)
+## Historical kernel-source analysis (contains disproven conclusions)
+
+> This section records an early userspace theory, not the current diagnosis. Its
+> `SOC_SINGLE_EXT` observation disproved the old slot-1 theory, but the remaining
+> suggested mixer re-test and kernel patch plan were later superseded by the live-call
+> ADSP rejection shown above. Do not follow the historical tasks below.
+
+### Initial source review
 
 Kernel source cloned to: `/home/kali/Documents/GitHub/lavender-kernel`
 (branch `lavender-q-oss`, MiCode/Xiaomi_Kernel_OpenSource).
@@ -135,7 +152,7 @@ That is the actual original design in `RootUtils.enableIncallMusicInjection()` +
 `AudioWebSocketHandler` AudioTrack(USAGE_MEDIA)→MM1. It may have only ever failed because of the
 WRONG-SLOT theory leading us to add tinyplay-to-pcmC0D19p instead.
 
-## SUB-TASKS for the new chat (in order)
+## Historical proposed sub-tasks (superseded; do not execute)
 
 ### Task 1 — Trace voc_start_playback ✅ DONE 2026-05-29
 
@@ -214,7 +231,7 @@ not work on this device; remote heard silence).
 **SAFETY:** boot backup at `/home/kali/Documents/GitHub/boot-predator-backup.img`. Restore via
 `fastboot flash boot boot-predator-backup.img` on bootloop.
 
-## Hard facts / gotchas (don't re-learn these)
+## Historical notes from the initial investigation (verify against current code)
 
 - **placeCall MUST pass empty Bundle, NO PhoneAccountHandle** — any handle → "Mobile network not
   available". See memory [[placecall-no-handle]]. Dual-SIM frontend selection is disabled as a result.
