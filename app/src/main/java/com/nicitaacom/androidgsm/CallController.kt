@@ -529,6 +529,13 @@ class CallController(
         log(if (ignored) "🔕 Incoming call ignored from the laptop - it rings on for the caller" else "IGNORE_CALL: nothing rings")
     }
 
+    // REJECT_CALL from the laptop's [End ring · dial] (plan-07 task 15): a dial waits for a ring - he ends the ring, the
+    // caller hears busy, the laptop dials once the status poll reads "idle"
+    fun handleRejectCall() {
+        val rejected = GsmInCallService.rejectRingingCall()
+        log(if (rejected) "📵 Ring ended from the laptop - the waiting dial goes next" else "REJECT_CALL: nothing rings")
+    }
+
     // GET_CALL_LOG { limit } from the laptop when its socket opens (plan-05 task 9): the newest rows of the phone's own
     // call log -> CALL_LOG { rows } - the calls made while no tab was open land in "Recent Calls" this way
     fun handleGetCallLog(data: Map<String, Any>) {

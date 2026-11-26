@@ -305,7 +305,9 @@ class GsmInCallService : InCallService() {
                 "callNumber" to (if (call == null || callState == "idle") "" else numberOf(call)),
                 "callDialId" to (currentDialId ?: ""),
                 "isRinging" to (ringing != null),
-                "ringingNumber" to (ringing?.let { numberOf(it) } ?: "")
+                "ringingNumber" to (ringing?.let { numberOf(it) } ?: ""),
+                // the laptop's "Waiting · <number> rings on" line while a dial waits for the ignored ring (plan-07 task 15)
+                "ignoredNumber" to (ignoredCall?.takeIf { isIgnoredRingOn }?.let { numberOf(it) } ?: "")
             )
         }
 
@@ -326,6 +328,10 @@ class GsmInCallService : InCallService() {
             onIncomingCallEnded?.invoke()
             return true
         }
+        // REJECT_CALL from the laptop's [End ring · dial] (plan-07 task 15): Android dials nothing while a call rings, so
+        // the ring he chose to end goes - the caller hears busy, onCallRemoved sends the "idle" the waiting dial needs.
+        // false = nothing rings any more
+        fun rejectRingingCall(): Boolean = ringingNow?.let { it.reject(false, null); true } ?: false
         // Latest CallAudioState from Telecom (mute flag + route) so the call screen can draw its
         // toggles from the real state, including a route change made elsewhere (headset plugged in).
         @Volatile var currentAudioState: CallAudioState? = null

@@ -499,6 +499,7 @@ class GsmService : Service() {
                 "CALL_ENDED" -> callController.handleCallEnded(gsmDialer)
                 "ANSWER_CALL" -> callController.handleAnswerCall(data)
                 "IGNORE_CALL" -> callController.handleIgnoreCall()
+                "REJECT_CALL" -> callController.handleRejectCall()
                 "SET_MIC_MUTED" -> callController.handleSetMicMuted(data)
                 "GET_CALL_LOG" -> callController.handleGetCallLog(data)
                 "UPLOAD_RECORDING" -> callController.handleUploadRecording(data)
