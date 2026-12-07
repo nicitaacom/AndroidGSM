@@ -66,6 +66,10 @@ class CallController(
     // stays audible like in any dialer. Set in handleCallStarted, cleared in teardownCall.
     @Volatile private var browserDrivenCall = false
 
+    // The laptop's dialId of the browser-driven call now (CALL_STARTED / ANSWER_CALL) - a teardown that names another
+    // call is the call before's late end (isEndOfCallBefore). null = no browser dial, or a laptop that sends no dialId
+    @Volatile private var browserDialId: String? = null
+
     // The operator's voice-call volume at dial time, handed back after the call: a browser-driven
     // call drives that volume itself (the floor while the phone is quiet, max around a cue).
     // -1 = nothing captured (manual call).
@@ -260,9 +264,12 @@ class CallController(
                 // whatever volume the operator set. Blocking on the clip's own completion, not a
                 // fixed sleep: in-call playback starts late on this HAL and flipping the mixer
                 // mid-clip chopped the cue to a click.
-                if (browserDrivenCall) liftQuietState()
-                callSounds.playBlocking(R.raw.start_call)
-                if (browserDrivenCall) RootUtils.mutePhoneSpeaker()
+                // A browser-driven dial with no headset on the phone gets no cue here - the website plays its own start
+                // sound, the phone on the desk stays silent
+                val isStartCueOnPhone = !browserDrivenCall || isHeadsetCarryingCall()
+                if (browserDrivenCall && isStartCueOnPhone) liftQuietState()
+                if (isStartCueOnPhone) callSounds.playBlocking(R.raw.start_call)
+                if (browserDrivenCall && isStartCueOnPhone) RootUtils.mutePhoneSpeaker()
 
                 val captureEnabled = RootUtils.enableIncallMusicCapture()
                 log("📞 Incall capture path: $captureEnabled")
@@ -323,7 +330,22 @@ class CallController(
     // Marked internal so GsmService can call it from the PhoneStateListener safety net.
     // endedDialId: the laptop's id of the call that ended (GsmInCallService.onCallRemoved knows it per call); the IDLE
     // paths have no call at hand and take the one still current.
+    // The call before ends late: MIUI's IDLE lags up to ~10 s, Telecom removes the old call ~2 s after the laptop's next
+    // CALL_STARTED. Its teardown would unmute the phone and drop browserDrivenCall of the dial placed since - that dial
+    // then rang and talked on the phone's own earpiece. An end with no dialId (the IDLE paths once Telecom has no call)
+    // counts as the call before only while the laptop's dial is still being placed - before its own OFFHOOK
+    private fun isEndOfCallBefore(endedDialId: String?): Boolean {
+        val dialId = browserDialId ?: return false
+        if (!browserDrivenCall) return false
+        if (endedDialId != null) return endedDialId != dialId
+        return !callConnectedHandled.get() && System.currentTimeMillis() - browserCallStartedAtMs < DIAL_PLACE_WAIT_MS
+    }
+
     internal fun teardownCall(endedDialId: String? = GsmInCallService.currentDialId) {
+        if (isEndOfCallBefore(endedDialId)) {
+            log("📴 A late end of the call before - the laptop's next dial keeps its quiet phone")
+            return
+        }
         setCallActive(false)
         // before the capture below stops - the recording ends with the call, not with the "call ended" cue
         callRecorder.stop()
@@ -340,6 +362,7 @@ class CallController(
         callAnsweredSent.set(false)
         val wasBrowserDriven = browserDrivenCall
         browserDrivenCall = false
+        browserDialId = null
         AudioWebSocketHandler.useBrowserMicUplink = false  // reset to working PHONE/headset uplink
         onMicSourceReset()
         log("📴 Call ended — tearing down audio")
@@ -361,7 +384,8 @@ class CallController(
             if (isCueOnHeadset) {
                 if (!isCallActive) am.mode = AudioManager.MODE_NORMAL
             } else if (wasBrowserDriven) liftQuietState() else RootUtils.unmutePhoneSpeaker()
-            if (wasBrowserDriven && wasConnected) callSounds.play(R.raw.end_call, isHeadsetRoute = isCueOnHeadset)
+            // with no headset on the phone the website plays its own end sound - the phone plays none
+            if (wasBrowserDriven && wasConnected && isCueOnHeadset) callSounds.play(R.raw.end_call, isHeadsetRoute = true)
             RootUtils.disableIncallMusicCapture()
             RootUtils.disableIncallMusicInjection()
             // a dial nobody answered ends with the dial's own sound still lowered - the next one starts at full
@@ -434,6 +458,7 @@ class CallController(
             callConnectedHandled.set(false)  // arm for this call's OFFHOOK / STATE_ACTIVE signal
             callAnsweredSent.set(false)
             browserDrivenCall = true
+            browserDialId = dialId
             setCallActive(true)
             // "dialing" for the laptop's status poll right away, before Telecom has added the call
             cmdWsClient()?.sendEvent("CALL_STATE", callStateMap())
@@ -501,6 +526,7 @@ class CallController(
         callConnectedHandled.set(false)
         callAnsweredSent.set(false)
         browserDrivenCall = true
+        browserDialId = dialId
         setCallActive(true)
         Thread {
             try {
@@ -589,6 +615,7 @@ class CallController(
     private fun abortBrowserCall(reason: String, dialId: String?) {
         log(reason)
         browserDrivenCall = false
+        browserDialId = null
         setCallActive(false)
         GsmInCallService.setNextOutgoingDialId(null)
         RootUtils.unmutePhoneSpeaker()
