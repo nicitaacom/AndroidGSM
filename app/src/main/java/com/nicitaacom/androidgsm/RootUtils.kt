@@ -368,18 +368,21 @@ object RootUtils {
             .isEmpty()
     }
 
-    // plan-09 task 73 - a USB cable to the phone opens no window: File transfer + USB debugging from the plug on, MIUI's
-    // "Use USB for" chooser (UsbModeChooserReceiver) off, adb dials + taps allowed (MIUI "USB debugging (Security
-    // settings)"), and from the next boot no "Allow USB debugging?" for any computer - a new laptop key after an OS
-    // reinstall included (Magisk runs ADB_NO_CONFIRM_SCRIPT before adbd starts). true = every step took it
+    // plan-09 task 73 - a USB cable to the phone opens no window: File transfer + USB debugging from the plug on, adb
+    // dials + taps allowed, and from the next boot no "Allow USB debugging?" for any computer - a new laptop key after an
+    // OS reinstall included (ADB_NO_CONFIRM_SCRIPT runs before adbd starts). Any rooted Android 10+: a step for a part
+    // this phone lacks is skipped, never failed - MIUI's "Use USB for" chooser (UsbModeChooserReceiver), MIUI's "USB
+    // debugging (Security settings)" prop, resetprop (Magisk / KernelSU). true = every step that applies took it
     fun trustUsbCable(): Boolean {
         val commands = listOf(
             "setprop persist.sys.usb.config mtp,adb",
             "settings put global adb_enabled 1",
             "setprop persist.security.adbinput 1",
-            "pm disable com.android.settings/.connecteddevice.usb.UsbModeChooserReceiver",
-            "mkdir -p $MAGISK_POST_FS_DATA_DIR && printf '#!/system/bin/sh\\nresetprop ro.adb.secure 0\\n' > " +
-                "$ADB_NO_CONFIRM_SCRIPT && chmod 755 $ADB_NO_CONFIRM_SCRIPT",
+            "if dumpsys package com.android.settings | grep -q $MIUI_USB_CHOOSER; then " +
+                "pm disable com.android.settings/$MIUI_USB_CHOOSER; fi",
+            "if command -v resetprop > /dev/null; then mkdir -p $ROOT_POST_FS_DATA_DIR && " +
+                "printf '#!/system/bin/sh\\nresetprop ro.adb.secure 0\\n' > $ADB_NO_CONFIRM_SCRIPT && " +
+                "chmod 755 $ADB_NO_CONFIRM_SCRIPT; fi",
         )
         return commands.map { command -> runSuCommand(command) }
             .filter { (exit, _) -> exit != 0 }
@@ -387,8 +390,10 @@ object RootUtils {
             .isEmpty()
     }
 
-    private const val MAGISK_POST_FS_DATA_DIR = "/data/adb/post-fs-data.d"
-    private const val ADB_NO_CONFIRM_SCRIPT = "$MAGISK_POST_FS_DATA_DIR/androidgsm-adb-no-confirm.sh"
+    private const val MIUI_USB_CHOOSER = ".connecteddevice.usb.UsbModeChooserReceiver"
+    // Magisk and KernelSU both run this folder's scripts at every boot, before adbd
+    private const val ROOT_POST_FS_DATA_DIR = "/data/adb/post-fs-data.d"
+    private const val ADB_NO_CONFIRM_SCRIPT = "$ROOT_POST_FS_DATA_DIR/androidgsm-adb-no-confirm.sh"
 
     // SELF_UPDATE (plan-09 task 68): a newer build of AndroidGSM over the one running - "-r" keeps its data (the QR scanned
     // once), "-d" takes an older versionCode too. Android stops this process during the install, so the answer comes
