@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
             if (scanned == null) { addLog("❌ Not a config QR - open /dialer's gear menu on the laptop and scan that one"); return@registerForActivityResult }
             ConfigStore.insert(this, scanned)
             addLog("✅ Config scanned: ${scanned.backendUrl} as ${scanned.bearer.take(8)}… - restarting the service")
+            if (scanned.simPins.isNotEmpty()) addLog("🔐 SIM PIN kept for ${scanned.simPins.size} SIM(s) - the phone types it after a reboot")
             stopService(Intent(this, GsmService::class.java))
             startService(allowWithoutSim = true)
         }

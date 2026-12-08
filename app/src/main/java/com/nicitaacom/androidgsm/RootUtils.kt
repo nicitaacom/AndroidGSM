@@ -397,6 +397,40 @@ object RootUtils {
     // BluetoothTrust holds the pairing broadcast open while this runs - Android gives a foreground broadcast 10 s
     private const val ROOT_BLUETOOTH_TIMEOUT_SEC = 8L
 
+    // RootSim - "attempts" = the SIM PIN tries left, no try used; "unlock" = 1 try with pin. (answer code, tries left),
+    // null = no answer. The answer code is 0 for an empty PIN too - SimPinEntry reads the SIM's own state after it
+    fun runRootSim(apkPath: String, action: String, subscriptionId: Int, pin: String = ""): Pair<Int, Int>? {
+        if (action == "unlock" && !Regex("^[0-9]{4,8}$").matches(pin)) return null
+        val (exit, output) = runApkClassAsRoot(apkPath, "RootSim", "$action $subscriptionId $pin".trim(), ROOT_SIM_TIMEOUT_SEC)
+        val answer = Regex("""result=(-?\d+) attempts=(-?\d+)""").find(output)
+        if (exit != 0 || answer == null) {
+            Log.w(TAG, "⚠️ RootSim $action: exit=$exit ${output.take(200)}")
+            return null
+        }
+        return answer.groupValues[1].toInt() to answer.groupValues[2].toInt()
+    }
+
+    private const val ROOT_SIM_TIMEOUT_SEC = 15L
+
+    // a SIM in a slot right now, a locked one too - the SIM table holds its ICCID before the PIN
+    data class InsertedSim(val subscriptionId: Int, val slotIndex: Int, val iccid: String)
+
+    fun selectInsertedSims(): List<InsertedSim> = try {
+        val (exitCode, output) = runSuCommand("content query --uri content://telephony/siminfo --projection _id:icc_id:sim_id")
+        if (exitCode != 0) emptyList()
+        else output.lines().mapNotNull { row ->
+            // "Row: 1 _id=2, icc_id=8949..., sim_id=0" - sim_id = the slot, -1 = not in the phone
+            val subscriptionId = Regex("""\b_id=(\d+)""").find(row)?.groupValues?.get(1)?.toIntOrNull()
+            val iccid = Regex("""icc_id=(\w+)""").find(row)?.groupValues?.get(1)
+            val slotIndex = Regex("""sim_id=(-?\d+)""").find(row)?.groupValues?.get(1)?.toIntOrNull()
+            if (subscriptionId == null || iccid == null || slotIndex == null || slotIndex < 0) null
+            else InsertedSim(subscriptionId, slotIndex, iccid)
+        }
+    } catch (exception: Exception) {
+        Log.e(TAG, "❌ SIM table query error: ${exception.message}")
+        emptyList()
+    }
+
     // Android's own list of paired devices: 1 "[<address>]" section per device, its link key in it
     private const val BLUETOOTH_CONFIG_DIR = "/data/misc/bluedroid"
     private val BLUETOOTH_ADDRESS_FORMAT = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")

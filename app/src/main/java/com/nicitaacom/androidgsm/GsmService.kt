@@ -51,6 +51,8 @@ class GsmService : Service() {
     private val musicCallLink: MusicCallLink by musicCallLinkLazy
     // plan-09 task 66 - the laptop (any paired device) connects its call link with no confirm on the phone
     private val bluetoothTrust by lazy { BluetoothTrust(this, log) }
+    // plan-09 task 67 - a SIM that waits for its PIN after a reboot gets the PIN scanned with the QR
+    private val simPinEntry by lazy { SimPinEntry(this, log) }
     // plan-09 task 68 - SELF_UPDATE from the VPS after a push: waits for a free line, installs through root
     private val selfUpdater by lazy {
         SelfUpdater(this, log, isCallOn = { callController.isCallActive || GsmInCallService.currentCall != null })
@@ -168,6 +170,7 @@ class GsmService : Service() {
                 log("⚠️ set_mixer_ctl not in assets — using tinymix fallback (default element only)")
             }
 
+            simPinEntry.start()
             // a ring shows on the laptop's card, the phone next to it stays still - su blocks up to 3 s, its own thread
             Thread {
                 val isOff = runCatching { RootUtils.disableRingVibration() }.getOrDefault(false)
@@ -359,6 +362,7 @@ class GsmService : Service() {
         if (musicPlayerLazy.isInitialized()) musicPlayer.stop("service_restart")
         if (musicCallLinkLazy.isInitialized()) musicCallLink.release()
         bluetoothTrust.stop()
+        simPinEntry.stop()
         try {
             audioWsHandlerRef.handler?.stopAudioCapture()
             audioWsHandlerRef.handler?.stopAudioPlayback()
