@@ -54,9 +54,7 @@ class GsmService : Service() {
     // plan-09 task 67 - a SIM that waits for its PIN after a reboot gets the PIN scanned with the QR
     private val simPinEntry by lazy { SimPinEntry(this, log) }
     // plan-09 task 68 - SELF_UPDATE from the VPS after a push: waits for a free line, installs through root
-    private val selfUpdater by lazy {
-        SelfUpdater(this, log, isCallOn = { callController.isCallActive || GsmInCallService.currentCall != null })
-    }
+    private val selfUpdater by lazy { SelfUpdater(this, log) }
     // SEND_SMS (outreach-tool /dbr SMS blast) - lazy so a service that never sends an SMS registers no receiver
     private val smsControllerLazy = lazy { SmsController(context = this, cmdWsClient = { cmdWsClient }, log = log) }
     private val smsController: SmsController by smsControllerLazy
@@ -580,11 +578,15 @@ class GsmService : Service() {
                 "MUSIC_STOP" -> musicPlayer.stop(reason = null)
                 "REBOOT_PHONE" -> rebootPhone()
                 "AUDIO_CHUNK" -> { /* legacy path — audio flows over the audio channel, not the command channel */ }
-                "SELF_UPDATE" -> selfUpdater.handle(
-                    version = data["version"] as? String ?: "",
-                    backendUrl = config?.BACKEND_URL ?: "",
-                    bearer = config?.BACKEND_BEARER ?: "",
-                )
+                "SELF_UPDATE" -> {
+                    // AndroidGSM's own 2 values for "a dial is on" - on 08.12.2026 one stayed true after the dial ended
+                    log("⬆️ SELF_UPDATE ${data["version"]} - isCallActive=${callController.isCallActive}, currentCall=${GsmInCallService.currentCall != null}")
+                    selfUpdater.handle(
+                        version = data["version"] as? String ?: "",
+                        backendUrl = config?.BACKEND_URL ?: "",
+                        bearer = config?.BACKEND_BEARER ?: "",
+                    )
+                }
                 "SET_GAIN" -> {
                     val mic = (data["micGain"] as? Number)?.toFloat()
                     val playback = (data["playbackGain"] as? Number)?.toFloat()
