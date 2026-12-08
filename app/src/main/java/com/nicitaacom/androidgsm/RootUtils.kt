@@ -371,15 +371,16 @@ object RootUtils {
     // plan-09 task 73 - a USB cable to the phone opens no window: File transfer + USB debugging from the plug on, adb
     // dials + taps allowed, and from the next boot no "Allow USB debugging?" for any computer - a new laptop key after an
     // OS reinstall included (ADB_NO_CONFIRM_SCRIPT runs before adbd starts). Any rooted Android 10+: a step for a part
-    // this phone lacks is skipped, never failed - MIUI's "Use USB for" chooser (UsbModeChooserReceiver), MIUI's "USB
+    // this phone lacks is skipped, never failed - MIUI's "Use USB for" window (MIUI_USB_WINDOW_PARTS), MIUI's "USB
     // debugging (Security settings)" prop, resetprop (Magisk / KernelSU). true = every step that applies took it
     fun trustUsbCable(): Boolean {
         val commands = listOf(
             "setprop persist.sys.usb.config mtp,adb",
             "settings put global adb_enabled 1",
             "setprop persist.security.adbinput 1",
-            "if dumpsys package com.android.settings | grep -q $MIUI_USB_CHOOSER; then " +
-                "pm disable com.android.settings/$MIUI_USB_CHOOSER; fi",
+        ) + MIUI_USB_WINDOW_PARTS.map { part ->
+            "if dumpsys package com.android.settings | grep -q $part; then pm disable com.android.settings/$part; fi"
+        } + listOf(
             "if command -v resetprop > /dev/null; then mkdir -p $ROOT_POST_FS_DATA_DIR && " +
                 "printf '#!/system/bin/sh\\nresetprop ro.adb.secure 0\\n' > $ADB_NO_CONFIRM_SCRIPT && " +
                 "chmod 755 $ADB_NO_CONFIRM_SCRIPT; fi",
@@ -390,7 +391,12 @@ object RootUtils {
             .isEmpty()
     }
 
-    private const val MIUI_USB_CHOOSER = ".connecteddevice.usb.UsbModeChooserReceiver"
+    // MIUI's "Use USB for" window at each plug: MiUsbService opens Settings$UsbDetailsActivity (seen 08.12.2026 17:08:44
+    // with UsbModeChooserReceiver already off), UsbModeChooserReceiver opens it on USB_STATE
+    private val MIUI_USB_WINDOW_PARTS = listOf(
+        ".connecteddevice.usb.MiUsbService",
+        ".connecteddevice.usb.UsbModeChooserReceiver",
+    )
     // Magisk and KernelSU both run this folder's scripts at every boot, before adbd
     private const val ROOT_POST_FS_DATA_DIR = "/data/adb/post-fs-data.d"
     private const val ADB_NO_CONFIRM_SCRIPT = "$ROOT_POST_FS_DATA_DIR/androidgsm-adb-no-confirm.sh"

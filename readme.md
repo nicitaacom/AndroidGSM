@@ -372,7 +372,8 @@ the same Logs.
 His words: _"remove that UI that appears every time I plug in USB"_ + _"debugging should be allowed by default
 including making phone calls"_ + _"should work for everyone with android 10+ with root"_.
 `RootUtils.trustUsbCable` at every GsmService start: `persist.sys.usb.config mtp,adb` (File transfer + debugging from
-the plug on), MIUI's "Use USB for" chooser off (`pm disable ...UsbModeChooserReceiver`), `persist.security.adbinput 1`
+the plug on), MIUI's "Use USB for" window off (`pm disable` `MiUsbService` - it opens `Settings$UsbDetailsActivity` at
+each plug - + `UsbModeChooserReceiver`), `persist.security.adbinput 1`
 (adb dials + taps), and `/data/adb/post-fs-data.d/androidgsm-adb-no-confirm.sh` (`resetprop ro.adb.secure 0` before
 adbd starts - no "Allow USB debugging?" for any computer from the next boot). A part the phone lacks (no MIUI, no
 resetprop) is skipped. Cost: any computer on the cable gets adb with no tap.
