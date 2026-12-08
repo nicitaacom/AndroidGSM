@@ -227,20 +227,66 @@ cp app/src/main/assets/androidgsm.config.example.json app/src/main/assets/androi
 > `androidgsm.config.json` is gitignored — never committed.
 > `DEVICE_TOKEN` is auto-generated from `{manufacturer}_{model}` at runtime.
 
-## Build & run on phone
+## Install and update AndroidGSM
+
+**Update = a push.** Every push to `production` -> GitHub Actions `.github/workflows/apk.yml` builds the APK -> the VPS
+-> SELF_UPDATE -> the phone installs it as root, nobody at the phone, no USB, no button. ⚙ Logs shows
+"⬆️ Updated <old> -> <new>" (works since 08.12.2026 17:06 - see "Update over the internet").
+
+**USB only once:** a phone with no AndroidGSM yet, or a phone whose build was signed with another key. Always `clean`
+(an incremental build made a 212 KB APK, 08.12.2026). `pm install` as root skips MIUI's "Install via USB" dialog:
 
 ```bash
 adb devices   # must show device, not unauthorized
-
-# Always clean to avoid INSTALL_PARSE_FAILED
-adb shell am force-stop com.nicitaacom.androidgsm \
-  ; ./gradlew clean assembleDebug \
-  && adb install -r $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) \
-  && adb shell am start -n com.nicitaacom.androidgsm/.MainActivity
-
-# Live logs
-adb logcat -s GSM:D AudioWebSocket:D WebSocketAudio:D CmdWS:D RootUtils:D
+./gradlew clean assembleDebug
+cat $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) | adb shell "cat > /data/local/tmp/androidgsm-usb.apk"
+adb shell "su -c 'pm install -r -d /data/local/tmp/androidgsm-usb.apk'"
 ```
+
+A phone with no root yet: `adb install -r <apk>` and tap "Install" on the phone.
+
+## Read the phone's log - no USB (since 08.12.2026)
+
+Every line AndroidGSM logs reaches the VPS (`PhoneLogForwarder`, see "The phone's own log on the website"):
+
+- **/dialer -> ⚙ -> Logs:** the VPS lines + the phone's lines as `📱 [dd.mm HH:mm:ss] <line>` (the phone's own time)
+- **The laptop (outreach-tool repo):** `python3 .claude/tools/gsm-logs.py --from "08.12 17:30" --to "08.12 17:45"`,
+  `--grep "Update"`, `--tail 200`
+- **Android's own log** (Bluetooth, dials, MIUI - other processes, root reads them): POST `/api/commands`
+  `GET_PHONE_LOGCAT { lines, grep }` -> `🪵` lines in the same Logs
+- **The version the phone runs:** each connect line - "event: CONNECTED_EXPLICIT from <device> (AndroidGSM <versionName>)"
+- **The phone offline:** its lines wait in `phone-log-unsent.txt` on the phone and arrive at the next connect
+
+`adb logcat -s GsmGateway:D CmdWS:D` still works with a cable (not `GSM` - MIUI's logd drops that tag), but the phone's
+logcat keeps ~20 min only.
+
+## Bluetooth to the laptop - it connects by itself (plan-09 tasks 66, 72, 73)
+
+The laptop is the phone's headset: a dial's uplink is the laptop's mic over the Bluetooth call link (HFP). The phone keeps
+that link up by itself, nobody taps "pair" or "connect" on the phone (`BluetoothTrust`, every GsmService start):
+
+```
+the laptop asks to pair (or pairs again)
+   ▼
+BluetoothTrust pairingReceiver ──▶ RootBluetooth "confirm" as root ──▶ paired, no dialog, no code
+   ▼  BOND_BONDED
+trust(device): bluetooth_headset_priority_ + bluetooth_a2dp_sink_priority_<address> = 1000 ──▶ calls + music, no confirm
+BluetoothBondBackup.keep: the pairing's key copied to the phone's own file, 5 s after the bond
+   ▼
+every 60 s with no call link: Bluetooth on (turned on if off) ──▶ BluetoothHeadset.connect(the last call link device)
+   ▼
+"🔵 Bluetooth: call link to kali asked for" in ⚙ Logs, the laptop's card shows the phone (pactl list cards: bluez_card)
+```
+
+- **A pairing lost at a reboot** (Android 10 drops it when the laptop knocks in the 1st second): the copy goes back,
+  Bluetooth restarts ~5 s - "the pairing with <address> was gone after a reboot - put back from the phone's own copy"
+- **The laptop holds a newer key** (its "connect" fails the key check): Android deletes the pairing, the laptop pairs
+  again, the phone confirms it by itself, the new key is copied. The old copy stays out while the device pairs fresh
+  (`FRESH_PAIRING_MS`) - 08.12.2026 17:41:28 it went back in the middle of a new pairing
+- **[CALL] test:** `MusicCallLink` opens the call link as a virtual call (`startBluetoothScoVirtualCall`) - with no dial on,
+  Android 10 turns the raw-mode link down ("isScoAcceptable: rejected SCO, inCall=false", 08.12.2026 17:41:56)
+- **No link:** the laptop's log `journalctl -u bluetooth` "Hands-Free unit failed connect: Permission denied" = the
+  phone refused the key - read the phone's `GET_PHONE_LOGCAT` with grep `40:1A:58` for the minute
 
 ## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
 
@@ -941,7 +987,8 @@ Two things that looked like "the phone ignores the slider" and were not:
 
 ## Server logs
 
-Server keeps a per-bearer circular buffer of up to 10,000 log lines (meaningful events only, not audio chunks).
+Server keeps a per-bearer circular buffer of up to 10,000 log lines (meaningful events only, not audio chunks) - the
+phone's own lines (`📱 [dd.mm HH:mm:ss] ...`, `🪵` logcat) included since 08.12.2026, see "Read the phone's log - no USB".
 
 ```
 Frontend fetchLogs():
@@ -1389,8 +1436,10 @@ docs/realtime-audio/
 - Update only the changed parts of code, not full files
 - Reply concisely
 - Always use `./gradlew clean assembleDebug` for builds targeting a device
-- All `MainActivity.log()` calls go to logcat tag `GSM` — use `adb logcat -s GSM:D` to debug
-- High-frequency events (audio chunks) must use `Log.d()` not `MainActivity.log()` — the latter posts to UI thread
+- All `MainActivity.log()` calls go to logcat tag `GsmGateway` AND to the VPS log (⚙ Logs, `.claude/tools/gsm-logs.py`)
+  — read them there, no USB (see "Read the phone's log - no USB")
+- High-frequency events (audio chunks) must use `Log.d()` not `MainActivity.log()` — the latter posts to UI thread and
+  sends every line to the VPS
 - Primary audio path: `AudioWebSocketHandler` via `/ws/audio`. `AudioStreamHandler` is legacy — do not use.
 - Android commands come via `CommandWebSocketClient` on `/ws/audio?role=android-cmd`, not Pusher
 - `callEndedCallback` is set once in `GsmService.onCreate` — do not override it in `handleCallStarted`
