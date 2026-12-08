@@ -122,6 +122,8 @@ class GsmInCallService : InCallService() {
         val number = call.details?.handle?.schemeSpecificPart ?: ""
         val isRinging = call.state == Call.STATE_RINGING
         addedAtByCall[call] = System.currentTimeMillis()
+        // the screen stays upright until the last call ends (plan-09 task 69)
+        CallScreenUpright.lock(this)
         // a call that rings while another is on (call waiting) stays apart from the active one: its end must not
         // tear the active call's audio down (plan-05 task 7, edge case 5)
         if (isRinging && currentCall != null && currentCall !== call) ringingCall = call
@@ -168,6 +170,7 @@ class GsmInCallService : InCallService() {
         val endedDialId = dialIdByCall.remove(call)
         // MIUI removes a call ended on the phone's own screen twice - the 2nd one has nothing left to end or report
         val addedAtMs = addedAtByCall.remove(call) ?: return
+        if (addedAtByCall.isEmpty()) CallScreenUpright.unlock(this)
         if (ignoredCall === call) ignoredCall = null
         // the waiting call went away (she gave up, or the network's ring timeout) - the active call is untouched
         if (ringingCall === call) {
