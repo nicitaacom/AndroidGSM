@@ -368,6 +368,28 @@ object RootUtils {
             .isEmpty()
     }
 
+    // plan-09 task 73 - a USB cable to the phone opens no window: File transfer + USB debugging from the plug on, MIUI's
+    // "Use USB for" chooser (UsbModeChooserReceiver) off, adb dials + taps allowed (MIUI "USB debugging (Security
+    // settings)"), and from the next boot no "Allow USB debugging?" for any computer - a new laptop key after an OS
+    // reinstall included (Magisk runs ADB_NO_CONFIRM_SCRIPT before adbd starts). true = every step took it
+    fun trustUsbCable(): Boolean {
+        val commands = listOf(
+            "setprop persist.sys.usb.config mtp,adb",
+            "settings put global adb_enabled 1",
+            "setprop persist.security.adbinput 1",
+            "pm disable com.android.settings/.connecteddevice.usb.UsbModeChooserReceiver",
+            "mkdir -p $MAGISK_POST_FS_DATA_DIR && printf '#!/system/bin/sh\\nresetprop ro.adb.secure 0\\n' > " +
+                "$ADB_NO_CONFIRM_SCRIPT && chmod 755 $ADB_NO_CONFIRM_SCRIPT",
+        )
+        return commands.map { command -> runSuCommand(command) }
+            .filter { (exit, _) -> exit != 0 }
+            .onEach { (exit, output) -> Log.w(TAG, "⚠️ trustUsbCable step failed (exit=$exit): $output") }
+            .isEmpty()
+    }
+
+    private const val MAGISK_POST_FS_DATA_DIR = "/data/adb/post-fs-data.d"
+    private const val ADB_NO_CONFIRM_SCRIPT = "$MAGISK_POST_FS_DATA_DIR/androidgsm-adb-no-confirm.sh"
+
     // SELF_UPDATE (plan-09 task 68): a newer build of AndroidGSM over the one running - "-r" keeps its data (the QR scanned
     // once), "-d" takes an older versionCode too. Android stops this process during the install, so the answer comes
     // back only when the install fails. /data/local/tmp: pm reads it, the mobile build's own folder it does not

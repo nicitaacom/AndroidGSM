@@ -191,6 +191,8 @@ class GsmService : Service() {
                 }.getOrNull().orEmpty()
                 val isTrusted = runCatching { RootUtils.trustGateway(packageName, permissions) }.getOrDefault(false)
                 log(if (isTrusted) "✅ Trusted gateway: permissions, battery list, background + boot" else "⚠️ Trusted gateway: a root step failed")
+                val isUsbTrusted = runCatching { RootUtils.trustUsbCable() }.getOrDefault(false)
+                log(if (isUsbTrusted) "✅ USB cable: File transfer + debugging, no window" else "⚠️ USB cable: a root step failed")
                 bluetoothTrust.start()
             }.start()
 
