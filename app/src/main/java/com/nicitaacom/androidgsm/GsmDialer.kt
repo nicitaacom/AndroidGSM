@@ -156,8 +156,8 @@ class GsmDialer(private val context: Context, private val log: GsmLogger = { Mai
                 return false
             }
 
-            // 1. wake up screen if locked
-            try {
+            // 1. wake up screen if locked - never while the laptop drives the phone: its screen stays black (plan-09 task 66)
+            if (!GsmService.serviceActive) try {
                 val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 val wakeLock = powerManager.newWakeLock(
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,

@@ -198,8 +198,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        addLog("Screen will stay on while app is active")
+        // no FLAG_KEEP_SCREEN_ON: the screen goes black on its own timeout, GsmService runs on (plan-09 task 66)
 
         // Defer to after window is attached — AlertDialog.show() in onCreate can silently fail.
         window.decorView.post { promptDefaultDialerIfNeeded() }

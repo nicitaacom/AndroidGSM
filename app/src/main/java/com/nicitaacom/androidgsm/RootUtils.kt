@@ -335,6 +335,43 @@ object RootUtils {
         return exit == 0
     }
 
+    // A device paired to the phone connects its call link + music with no confirm on the phone: HeadsetService and
+    // A2dpService read these keys at every connect - 1000 = connect on its own, 0 = refused (the laptop's bluetoothd
+    // then logs "Hands-Free unit failed connect: Permission denied" and only music connects)
+    fun trustBluetoothDevice(address: String): Boolean {
+        if (!Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$").matches(address)) return false
+        val upperAddress = address.uppercase(java.util.Locale.ROOT)
+        return BLUETOOTH_PRIORITY_PREFIXES.all { prefix ->
+            val (exit, output) = runSuCommand("settings put global $prefix$upperAddress $BLUETOOTH_AUTO_CONNECT")
+            if (exit != 0) Log.w(TAG, "⚠️ $prefix$upperAddress not set (exit=$exit): $output")
+            exit == 0
+        }
+    }
+
+    // AndroidGSM as a trusted gateway: every runtime permission it asks for granted, out of Doze's battery list (its
+    // sockets stay up with the screen off), background runs + start on boot allowed (MIUI's own autostart op 10008), and
+    // the hidden BluetoothHeadset.connect reachable for BluetoothTrust. true = every step took it
+    fun trustGateway(packageName: String, permissions: List<String>): Boolean {
+        val commands = permissions.map { "pm grant $packageName $it" } + listOf(
+            "dumpsys deviceidle whitelist +$packageName",
+            "cmd appops set $packageName RUN_IN_BACKGROUND allow",
+            "cmd appops set $packageName RUN_ANY_IN_BACKGROUND allow",
+            "cmd appops set $packageName WRITE_SETTINGS allow",
+            "cmd appops set $packageName SYSTEM_ALERT_WINDOW allow",
+            "cmd appops set $packageName 10008 allow",
+            "settings put global hidden_api_policy 1",
+        )
+        // a permission the system grants by itself (INTERNET, ...) answers "not a changeable permission type" - fine
+        return commands.map { command -> runSuCommand(command) }
+            .filterIndexed { index, (exit, output) -> index >= permissions.size && exit != 0 && output.isNotBlank() }
+            .onEach { (exit, output) -> Log.w(TAG, "⚠️ trustGateway step failed (exit=$exit): $output") }
+            .isEmpty()
+    }
+
+    // the call link (HFP) and music (A2DP) - Settings.Global's own key prefixes, the address in upper case
+    private val BLUETOOTH_PRIORITY_PREFIXES = listOf("bluetooth_headset_priority_", "bluetooth_a2dp_sink_priority_")
+    private const val BLUETOOTH_AUTO_CONNECT = 1000
+
     // MusicCallLink: AudioService reads bluetooth_sco_channel_<address> at every startBluetoothSco - 1 = raw
     // (BluetoothHeadset.connectAudio, the same call Telecom makes at a dial) instead of 0 = a virtual call, which
     // HeadsetService closes the moment a dial starts. The address comes from AudioDeviceInfo - a MAC, nothing else

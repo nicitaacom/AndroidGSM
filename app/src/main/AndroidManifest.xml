@@ -25,6 +25,8 @@
     <!-- Android 11 and below: MusicCallLink reads the paired headsets' addresses (BluetoothAdapter.getBondedDevices) -
          AudioDeviceInfo gives the phone link a placeholder 00:00:00:00:00:00 there -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <!-- Android 11 and below: BluetoothTrust turns Bluetooth on and opens the laptop's call link itself -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
 
     <!-- Permissions for network communication -->
     <uses-permission android:name="android.permission.INTERNET" />

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -48,6 +49,8 @@ class GsmService : Service() {
         MusicCallLink(this, log, isCallOn = { callController.isCallActive || GsmInCallService.currentCall != null })
     }
     private val musicCallLink: MusicCallLink by musicCallLinkLazy
+    // plan-09 task 66 - the laptop (any paired device) connects its call link with no confirm on the phone
+    private val bluetoothTrust by lazy { BluetoothTrust(this, log) }
     // SEND_SMS (outreach-tool /dbr SMS blast) - lazy so a service that never sends an SMS registers no receiver
     private val smsControllerLazy = lazy { SmsController(context = this, cmdWsClient = { cmdWsClient }, log = log) }
     private val smsController: SmsController by smsControllerLazy
@@ -164,6 +167,16 @@ class GsmService : Service() {
             Thread {
                 val isOff = runCatching { RootUtils.disableRingVibration() }.getOrDefault(false)
                 log(if (isOff) "📳 Ring vibration off" else "⚠️ Ring vibration not turned off - no root answer")
+            }.start()
+            // a trusted gateway (plan-09 task 66): every permission it asks for, out of Doze's battery list, background runs
+            // allowed - the phone works with its screen off, nobody taps "allow"
+            Thread {
+                val permissions = runCatching {
+                    packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions?.toList()
+                }.getOrNull().orEmpty()
+                val isTrusted = runCatching { RootUtils.trustGateway(packageName, permissions) }.getOrDefault(false)
+                log(if (isTrusted) "✅ Trusted gateway: permissions, battery list, background + boot" else "⚠️ Trusted gateway: a root step failed")
+                bluetoothTrust.start()
             }.start()
 
             try {
@@ -336,6 +349,7 @@ class GsmService : Service() {
         // before the cmd channel closes below, so the browser learns the music died with the service (best effort)
         if (musicPlayerLazy.isInitialized()) musicPlayer.stop("service_restart")
         if (musicCallLinkLazy.isInitialized()) musicCallLink.release()
+        bluetoothTrust.stop()
         try {
             audioWsHandlerRef.handler?.stopAudioCapture()
             audioWsHandlerRef.handler?.stopAudioPlayback()

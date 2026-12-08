@@ -152,7 +152,8 @@ class GsmInCallService : InCallService() {
         // the laptop shows "Incoming · <number>" with [Ignore] [Answer] (plan-05 task 7)
         if (isRinging) onIncomingCall?.invoke(number)
 
-        // Launch call screen — system requires default dialer to show call UI
+        // the laptop is the call screen while it drives the phone - the phone's own screen stays black (plan-09 task 66)
+        if (GsmService.serviceActive) return
         val intent = Intent(this, CallActivity::class.java).apply {
             putExtra("number", number)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
