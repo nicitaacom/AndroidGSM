@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.SystemClock
 
 /**
  * outreach-tool Dialer plan-09 task 66 - the phone keeps the laptop's call link up by itself, nobody at the phone:
@@ -25,6 +26,8 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
     @Volatile private var isRunning = false
     private var lookThread: Thread? = null
     private val bondBackup = BluetoothBondBackup(context, log)
+    // the last pairing request per device - a device that pairs fresh holds a new key, its old copy never goes back
+    private val pairingRequestAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // the pair dialog's yes, given as root - the dialog (Settings' receiver, priority 0) never opens. A root answer
     // that failed lets the broadcast go on, so the dialog opens for a person next to the phone
@@ -32,6 +35,7 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         @Suppress("DEPRECATION")
         override fun onReceive(receiverContext: Context, intent: Intent) {
             val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
+            pairingRequestAtMs[device.address] = SystemClock.elapsedRealtime()
             val variant = intent.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, BluetoothDevice.ERROR)
             val pendingResult = goAsync()
             // su + app_process take ~1-2 s - its own thread, the broadcast waits for pendingResult.finish
@@ -137,11 +141,21 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_LAST_CALL_LINK_ADDRESS, null)
 
     // the device of the last call link no longer paired (deleted by Android's Bluetooth after a reboot) -> its copy back
+    @Suppress("MissingPermission")
     private fun restoreLastPairing() {
         val lastAddress = selectLastCallLinkAddress() ?: return
         if (selectPairedDevices().any { it.address == lastAddress }) return
         // the restore turns Bluetooth off for ~5 s - never under a call (a headset may carry it)
         if (GsmInCallService.currentCall != null) return
+        // the laptop pairs again right now: its new key wins, the copy holds the key that just failed. 08.12.2026
+        // 17:41:26 BOND_BONDING -> 17:41:28 the copy went back + Bluetooth off, 1 s before the new pairing was done
+        val isPairingAgain = runCatching { BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(lastAddress)?.bondState }
+            .getOrNull() == BluetoothDevice.BOND_BONDING
+        val pairedAgainAtMs = pairingRequestAtMs[lastAddress]
+        if (isPairingAgain || (pairedAgainAtMs != null && SystemClock.elapsedRealtime() - pairedAgainAtMs < FRESH_PAIRING_MS)) {
+            log("🔵 Bluetooth: $lastAddress pairs again - its new key stays, the old copy stays out")
+            return
+        }
         bondBackup.restore(lastAddress)
     }
 
@@ -186,6 +200,8 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         const val LOOK_EVERY_MS = 60_000L
         // after a reboot the call link is back in ~10 s - the headset proxy is bound by then
         const val FIRST_LOOK_AFTER_MS = 10_000L
+        // a pairing request this recent = the device pairs fresh - 2 looks, the pairing is done in ~3 s
+        const val FRESH_PAIRING_MS = 2 * 60_000L
         const val PREFS_NAME = "bluetoothTrust"
         const val KEY_LAST_CALL_LINK_ADDRESS = "lastCallLinkAddress"
         // BluetoothDevice.EXTRA_REASON + UNBOND_REASON_REMOVED - hidden on Android 10, the same values it sends
