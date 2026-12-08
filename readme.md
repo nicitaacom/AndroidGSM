@@ -238,6 +238,42 @@ adb shell am force-stop com.nicitaacom.androidgsm \
 adb logcat -s GSM:D AudioWebSocket:D WebSocketAudio:D CmdWS:D RootUtils:D
 ```
 
+## Update over the internet - planned, not built (outreach-tool Dialer plan-09 task 68)
+
+His words 08.12.2026: _"so when it will be in another country I don't need to fly there just to reinstall"_ +
+_"no necessery to have a button"_ + _"web socket since we decided to use only that"_. A push updates the phone by itself,
+nobody at the phone, no USB, no button:
+
+```
+git push (AndroidGSM, production)
+   │
+   ▼
+GitHub Actions  .github/workflows/apk.yml
+   │  ./gradlew clean assembleDebug, signed with the SAME debug keystore as this laptop's builds
+   │  (GitHub secret ANDROID_DEBUG_KEYSTORE_B64) - another key and Android refuses the update
+   ▼
+PUT https://gsm.nexgem.studio/api/apk   (GitHub secret APK_UPLOAD_TOKEN = the VPS env var of the same name)
+   │  body = gsm-v.<versionName>.apk, header X-Version = versionName
+   ▼
+gsm-outreach-tool  keeps the newest APK on disk, then for every phone on /ws/audio?role=android-cmd:
+   │  versionName in its heartbeat != the new one  ──▶  command SELF_UPDATE { url, version }
+   │  a dial on the phone (callState != idle)      ──▶  waits for idle, never mid-dial
+   ▼
+AndroidGSM  GsmService.handleCommand("SELF_UPDATE")
+   │  1. GET url with its own bearer -> filesDir/update.apk
+   │  2. su: pm install -r -d update.apk   (-r keeps the mobile build's data)
+   │  3. Android stops the old process, starts the new one: MY_PACKAGE_REPLACED -> BootReceiver -> GsmService
+   ▼
+GsmService.onCreate  ──▶  ConfigReader: SharedPreferences "androidgsm_config" (the QR scanned once:
+   │                       BACKEND_URL + bearer = your outreach-tool userId + device name) - kept by "-r"
+   ▼
+/ws/audio?role=android-cmd connects with the same userId  ──▶  SIM_LIST, SERVICE_STARTED
+   ──▶  the dialer shows "Ready" again, the heartbeat sends the new versionName, the Logs box: "⬆️ updated to <versionName>"
+```
+
+What makes the phone re-scan the QR: an uninstall, "Clear data", or a build with another signing key - never a
+SELF_UPDATE. The 1st build that knows SELF_UPDATE goes over USB once.
+
 ## To take a screenshot (so you don't transfer it via USB)
 
 ```bash
