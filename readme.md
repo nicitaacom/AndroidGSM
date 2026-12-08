@@ -238,7 +238,69 @@ adb shell am force-stop com.nicitaacom.androidgsm \
 adb logcat -s GSM:D AudioWebSocket:D WebSocketAudio:D CmdWS:D RootUtils:D
 ```
 
-## Update over the internet - planned, not built (outreach-tool Dialer plan-09 task 68)
+## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
+
+His ask 08.12.2026: _"think about wrokarounds here and all possible ways to call from other wifi other country but phone
+still picks up mic from website without having to have raspberry pi"_ + _"maybe I can use VPS in order to "trick" phone to
+believe that it's kali linux on raspbery pi"_. Nothing below is built or tested - each road names its first test.
+
+**The rule every road has to pass** (the STOP section at the top): this phone's voice DSP takes a dial's mic only from a
+hardware route - its own mic, a wired / USB headset mic, a Bluetooth HFP mic. PCM pushed in by software (AudioTrack,
+tinyplay, a kernel TX tap) is refused (`ADSP_EUNSUPPORTED`). So every road either IS one of those routes, or makes the
+phone believe one is plugged in.
+
+**Why the VPS can never be the Bluetooth headset:** Bluetooth is a radio link between 2 radios ~10 m apart. On this phone
+the headset's call audio does not even pass through Android: the Bluetooth radio -> SLIMbus (`SLIM_7_TX`) -> voice DSP. No
+software layer of the phone sees it, so no software (VPS, NetHunter, a virtual controller like AOSP's rootcanal) can feed
+it - the DSP would read silence from the radio. NetHunter on the same phone shares that 1 radio, and a radio never pairs
+with itself.
+
+**Why USB is the layer that CAN be faked:** a USB headset's mic passes through the phone's own Linux kernel
+(snd-usb-audio) and the audio HAL hands it to the DSP - that hand-over is the approved USB route. Linux can create a USB
+device that exists only in software. So the phone can believe a USB headset is plugged in, and that headset's mic plays
+the website mic that already arrives over `/ws/audio`.
+
+```
+1. VIRTUAL USB HEADSET INSIDE THE PHONE  - 0 hardware, the cleanest sound, needs a custom kernel
+   website mic -> /ws/audio -> AndroidGSM -> ALSA playback of a UAC2 gadget (f_uac2)
+                                              -> dummy_hcd (a USB host + device inside 1 kernel)
+                                              -> snd-usb-audio: "a USB headset with a mic is plugged in"
+                                              -> audio HAL routes the dial's mic to USB -> DSP -> SIM -> the lead
+   needs:   CONFIG_USB_DUMMY_HCD + CONFIG_USB_CONFIGFS_F_UAC2 - the MIUI kernel has neither, a custom lavender kernel
+            (same Android 10 base) builds them; flashed once through root
+   1st test: a USB-C headset on the phone in a dial -> the lead hears its mic (proves the USB route on this HAL),
+            then the kernel
+
+2. LOOPBACK CABLE  - a ~3 EUR TRRS cable + 2 resistors (line level -> mic level), no other device
+   website mic -> AndroidGSM plays it as media on the headphone jack -> the cable feeds it back into the jack's own
+   mic pin -> the phone sees a wired headset, its mic = the website mic
+   needs:   tinymix routing - the lead's voice muted on HPHL/HPHR, the media on them; the echo filter takes its
+            reference from the lead's voice only, so it leaves the media alone
+   1st test: the cable + any music played during a dial -> does the lead hear the music
+
+3. SPEAKER NEXT TO THE PHONE'S MIC  - 0-10 EUR, the roughest sound, the easiest test
+   website mic -> AndroidGSM plays it on a small Bluetooth speaker taped to the mic (A2DP, music only - no call link),
+   or on the phone's own loudspeaker with tinymix -> the phone's own mic picks it up
+   risk:    room sound, the noise filter clips words, ~0.3-0.5 s delay
+   1st test: today's dial already showed the mic hears a voice through a wall at -15 dBFS - 1 cm is far easier
+
+4. VOWIFI IN SOFTWARE  - no phone audio at all, the SIM only signs in
+   the laptop or VPS opens Telekom's Wi-Fi calling (IKEv2 to the ePDG, then SIP + RTP to IMS); the SIM answers the
+   EAP-AKA challenges, relayed by AndroidGSM through root (getIccAuthentication)
+   risk:    Telekom may accept only listed devices, a large build (open source start: SWu-IKEv2), the tariff needs WLAN Call
+   1st test: does this SIM's tariff show "WLAN Call" in the Telekom app
+
+5. NO PHONE AT ALL  - the dial leaves from a number that is not this SIM
+   a) a USB LTE modem with voice over USB audio (Quectel EC25 / SIMCom SIM7600) holds the SIM and plugs into the
+      laptop - the SIM travels with the laptop (EU roaming), the laptop mic goes in as a USB sound card
+   b) a VoIP number (sipgate / Telnyx) in the browser over WebRTC - the caller ID is a VoIP number, KYC applies
+```
+
+Ranking by "no Raspberry Pi, the SIM stays in this phone at home": 1 (best sound, kernel work) > 2 (cheapest, routing
+work) > 3 (quickest test, worst sound) > 4 (largest build). A Raspberry Pi Zero 2 W as the HFP headset stays the road with
+the least new code - the same BlueZ + PipeWire road this laptop already proved (26.11.2026).
+
+## Update over the internet (outreach-tool Dialer plan-09 task 68) - built 08.12.2026, waits for 2 secrets + 1 USB install
 
 His words 08.12.2026: _"so when it will be in another country I don't need to fly there just to reinstall"_ +
 _"no necessery to have a button"_ + _"web socket since we decided to use only that"_. A push updates the phone by itself,
@@ -255,12 +317,12 @@ GitHub Actions  .github/workflows/apk.yml
 PUT https://gsm.nexgem.studio/api/apk   (GitHub secret APK_UPLOAD_TOKEN = the VPS env var of the same name)
    │  body = gsm-v.<versionName>.apk, header X-Version = versionName
    ▼
-gsm-outreach-tool  keeps the newest APK on disk, then for every phone on /ws/audio?role=android-cmd:
-   │  versionName in its heartbeat != the new one  ──▶  command SELF_UPDATE { url, version }
-   │  a dial on the phone (callState != idle)      ──▶  waits for idle, never mid-dial
+gsm-outreach-tool  keeps the newest APK on disk (os.tmpdir()/androidgsm-latest.apk), then SELF_UPDATE { version }
+   │  to every phone on /ws/audio?role=android-cmd - and to a phone that connects later, at its connect
    ▼
-AndroidGSM  GsmService.handleCommand("SELF_UPDATE")
-   │  1. GET url with its own bearer -> filesDir/update.apk
+AndroidGSM  GsmService.handleCommand("SELF_UPDATE") -> SelfUpdater
+   │  0. its own versionName -> skips; a dial on the phone -> waits for a free line, never mid-dial
+   │  1. GET <BACKEND_URL>/api/apk with its own bearer -> filesDir/update.apk
    │  2. su: pm install -r -d update.apk   (-r keeps the mobile build's data)
    │  3. Android stops the old process, starts the new one: MY_PACKAGE_REPLACED -> BootReceiver -> GsmService
    ▼
@@ -273,6 +335,11 @@ GsmService.onCreate  ──▶  ConfigReader: SharedPreferences "androidgsm_conf
 
 What makes the phone re-scan the QR: an uninstall, "Clear data", or a build with another signing key - never a
 SELF_UPDATE. The 1st build that knows SELF_UPDATE goes over USB once.
+
+Code: `.github/workflows/apk.yml`, `SelfUpdater.kt`, `RootUtils.installUpdate`, `BootReceiver` (MY_PACKAGE_REPLACED),
+gsm-outreach-tool `PUT` / `GET /api/apk` + `sendSelfUpdate`. Still to do once: the GitHub secrets
+`ANDROID_DEBUG_KEYSTORE_B64` (`base64 -w0 ~/.config/.android/debug.keystore` - the key this laptop signs with, SHA256
+`02:11:A4:...:14:41`) + `APK_UPLOAD_TOKEN`, the same `APK_UPLOAD_TOKEN` in the VPS env.
 
 ## To take a screenshot (so you don't transfer it via USB)
 
@@ -423,13 +490,26 @@ WebSocketAudioClient    OkHttp WS; sends registration packet on open; routes com
                           1 s / 2 s / 4 s / 5 s, and onOpen sends the held chunks in order - the
                           website plays them at double speed (outreach-tool Dialer plan-09 task 15).
 
-RootUtils               su -c with 3s timeout + stream-draining threads.
+RootUtils               su -c with a 3 s timeout (120 s for installUpdate) + stream-draining threads.
                         Uses the bundled set_mixer_ctl helper for named mixer reads and
                           indexed writes (including multiple values in one ioctl); retains
                           tinymix fallback when the native helper is unavailable.
                         VOC_REC_DL and Incall_Music helper methods remain in source, but
                           Android PCM injection is disabled in live CS-call playback.
                         nativeBinDir: set by GsmService.onCreate() after unpacking asset.
+
+BluetoothTrust          (plan-09 task 66) every paired device: bluetooth_headset_priority_<address> +
+                          bluetooth_a2dp_sink_priority_<address> = 1000 through root, so the laptop's call link
+                          connects with no confirm on the phone. Bluetooth on at the start + every 60 s; no call link
+                          up -> BluetoothHeadset.connect to each paired computer.
+
+RootUtils.trustGateway  (plan-09 task 66) at every service start: pm grant of every asked permission, Doze whitelist,
+                          appops RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / MIUI autostart 10008, hidden_api_policy 1.
+                        While the laptop drives the phone (GsmService.serviceActive) the phone's screen stays black: no
+                          CallActivity, no screen wake lock on a dial. MainActivity + CallActivity are portrait only.
+
+SelfUpdater             (plan-09 task 68) SELF_UPDATE { version } -> waits for a free line -> GET /api/apk ->
+                          RootUtils.installUpdate (pm install -r). See "Update over the internet".
 
 AudioStreamHandler      LEGACY — not used in call path. Kept for reference.
 ```
