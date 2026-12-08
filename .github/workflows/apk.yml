@@ -27,20 +27,26 @@ jobs:
       # with every one of them downloaded again
       - uses: gradle/actions/setup-gradle@v4
 
-      # another key = Android refuses "pm install -r" over the build on the phone, and a reinstall wipes the scanned QR
-      - name: Laptop debug keystore
-        run: |
-          mkdir -p ~/.android
-          echo "${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}" | base64 -d > ~/.android/debug.keystore
+      # 1 key for every APK the VPS hands out - another key = Android refuses "pm install -r" over the build on a phone,
+      # and a reinstall wipes the scanned QR
+      - name: Signing keystore
+        run: echo "${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/debug.keystore"
 
       # androidgsm.config.json is gitignored - the phone reads the QR it scanned, the example only fills the asset
       - name: Config asset
         run: cp app/src/main/assets/androidgsm.config.example.json app/src/main/assets/androidgsm.config.json
 
       # gradle.properties turns SDK downloads off for the laptop's distro SDK - here the runner's own SDK may lack
-      # compileSdk 36, so the build may fetch it
+      # compileSdk 36, so the build may fetch it. The keystore goes in by name: a file in ~/.android was never used -
+      # each run signed with a new random key (08.12.2026: 38b8... then 9724...) and the phone refused both
       - name: Build
-        run: ./gradlew -Pandroid.builder.sdkDownload=true clean assembleDebug
+        run: >
+          ./gradlew -Pandroid.builder.sdkDownload=true
+          -Pandroid.injected.signing.store.file="$RUNNER_TEMP/debug.keystore"
+          -Pandroid.injected.signing.store.password=android
+          -Pandroid.injected.signing.key.alias=androiddebugkey
+          -Pandroid.injected.signing.key.password=android
+          clean assembleDebug
 
       - name: Send to the VPS
         run: |
