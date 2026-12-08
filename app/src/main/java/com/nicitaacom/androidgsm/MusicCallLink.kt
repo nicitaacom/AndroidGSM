@@ -30,7 +30,8 @@ import java.util.concurrent.Executors
  *
  * outreach-tool plan-09 task 71 - the website's [CALL] mic test wants the same link: a dial takes its uplink from the
  * headset's mic over it (the laptop's mic), so the test records from there too. No headset = no link, the test records
- * the phone's own mic - the same mic a dial would use.
+ * the phone's own mic - the same mic a dial would use. The test opens it as a virtual call (startScoVirtualCall): with
+ * no call on, Android 10 turns the raw-mode link down.
  */
 class MusicCallLink(
     private val context: Context,
@@ -173,7 +174,10 @@ class MusicCallLink(
             if (!isScoConnected && now - scoStartedAtMs > SCO_START_WAIT_MS) {
                 // a client count of 1 asks for no new link - stop first, so a link Telecom closed opens again
                 audioManager.stopBluetoothSco()
-                audioManager.startBluetoothSco()
+                // the [CALL] test holds no call: Android 10's HeadsetService.isScoAcceptable turns the raw-mode
+                // connectAudio down with no call on (phone log 08.12.2026 17:41:56 "rejected SCO, inCall=false ...
+                // isVirtualCallStarted=false") and takes a virtual call. The song keeps raw mode - a dial closes a virtual call
+                if (!isMicTestOn || !startScoVirtualCall()) audioManager.startBluetoothSco()
                 scoStartedAtMs = now
             }
             audioManager.isBluetoothScoOn = true
@@ -193,6 +197,16 @@ class MusicCallLink(
         isLinkRefused = true
         log("🎧 MusicCallLink: the headset gave no phone link in ${SCO_OPEN_TIMEOUT_MS / 1000} s - the song stays on its music link")
         executor.execute { closeLink() }
+    }
+
+    // AudioManager.startBluetoothScoVirtualCall is hidden on Android 10 - RootUtils.trustGateway opens the hidden API to
+    // AndroidGSM. false = not there, the caller falls back to startBluetoothSco
+    private fun startScoVirtualCall(): Boolean = runCatching {
+        AudioManager::class.java.getMethod("startBluetoothScoVirtualCall").invoke(audioManager)
+        true
+    }.getOrElse { error ->
+        log("🎧 MusicCallLink: no virtual call link for the [CALL] test - ${error.message}")
+        false
     }
 
     private fun closeLink() {
