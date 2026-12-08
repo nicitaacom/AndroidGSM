@@ -23,6 +23,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # the Gradle downloads (plugins, libraries, the wrapper) are kept between runs - "Build" took 2:21 at 08.12.2026
+      # with every one of them downloaded again
+      - uses: gradle/actions/setup-gradle@v4
+
       # another key = Android refuses "pm install -r" over the build on the phone, and a reinstall wipes the scanned QR
       - name: Laptop debug keystore
         run: |
