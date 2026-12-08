@@ -405,8 +405,14 @@ object RootUtils {
     // once), "-d" takes an older versionCode too. Android stops this process during the install, so the answer comes
     // back only when the install fails. /data/local/tmp: pm reads it, the mobile build's own folder it does not
     fun installUpdate(apkPath: String): String {
+        // the new build starts by itself, screen off too: MIUI holds MY_PACKAGE_REPLACED (BootReceiver) until the screen
+        // turns on (08.12.2026 17:48:07 install -> 17:51:14 start, the moment he touched the phone). A root shell outside
+        // this process (setsid) starts GsmService UPDATE_RESTART_AFTER_SEC later - an install that failed leaves this
+        // service running, a 2nd start of it changes nothing
+        val restartLater = "setsid sh -c 'sleep $UPDATE_RESTART_AFTER_SEC; am start-foreground-service --user 0 " +
+            "-a ${GsmService.ACTION_START_SERVICE} -n com.nicitaacom.androidgsm/.GsmService' > /dev/null 2>&1 < /dev/null &"
         val (exit, output) = runSuCommand(
-            "cp '$apkPath' $UPDATE_APK_PATH && chmod 644 $UPDATE_APK_PATH && pm install -r -d $UPDATE_APK_PATH",
+            "cp '$apkPath' $UPDATE_APK_PATH && chmod 644 $UPDATE_APK_PATH && { $restartLater } && pm install -r -d $UPDATE_APK_PATH",
             UPDATE_INSTALL_TIMEOUT_SEC,
         )
         return if (exit == 0) "" else "exit=$exit $output".take(300)
@@ -414,6 +420,8 @@ object RootUtils {
 
     private const val UPDATE_APK_PATH = "/data/local/tmp/androidgsm-update.apk"
     private const val UPDATE_INSTALL_TIMEOUT_SEC = 120L
+    // the install takes ~3 s on this phone - the start waits well past it
+    private const val UPDATE_RESTART_AFTER_SEC = 20
 
     // GET_PHONE_LOGCAT (plan-09 task 72): the newest `count` lines of Android's whole log - other processes too
     // (bluetoothd, telecom), which only root reads - then only the ones holding `grep` (any case)
