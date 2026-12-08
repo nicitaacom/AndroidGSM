@@ -45,6 +45,9 @@ class AudioWebSocketHandler(
     // the call's one output, so neither the generated ringback nor the downlink goes to the website. tinycap keeps
     // running for teeSink
     @Volatile var isAudioToBrowserOn = true
+    // the [CALL] test records the headset's mic over its phone link (GsmService.startTestMode) - "Mic vol" stays off it,
+    // the same as on a call
+    @Volatile var isCaptureOnHeadsetLink = false
     private var uplinkPcmProcess: Process? = null
     @Volatile private var ringbackJob: Job? = null
     @Volatile private var audioTrack: AudioTrack? = null
@@ -424,8 +427,9 @@ class AudioWebSocketHandler(
                     // 1. High-pass filter — remove rumble/hum below ~80Hz
                     applyHighPassFilter(buffer, read)
 
-                    // Apply mic gain
-                    if (micGain != 1.0f) {
+                    // Apply mic gain - off on the headset's mic, a Bluetooth headset sets its own level
+                    // (CallController.applyMicGain)
+                    if (micGain != 1.0f && !isCaptureOnHeadsetLink) {
                         for (i in 0 until read) {
                             buffer[i] = (buffer[i] * micGain).toInt()
                                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()

@@ -109,7 +109,8 @@ class MainActivity : AppCompatActivity() {
             instance?.get()?.runOnUiThread {
                 val activity = instance?.get() ?: return@runOnUiThread
                 activity.isTestAudioActive = active
-                if (active) activity.isServiceAudioActive = false
+                // the [CALL] mic test leaves SERVICE mode on - "Ready" comes back at its end
+                activity.isServiceAudioActive = GsmService.serviceActive
                 activity.updateStatus()
             }
         }

@@ -93,10 +93,11 @@ class GsmService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "gsm_gateway_channel"
-        // TEST: bidirectional audio with the phone's physical mic (no real GSM call).
-        //       Phone mic → server → browser speaker; browser mic → server → phone speaker.
+        // TEST: the website's [CALL] mic test - the mic a dial would use -> server -> browser (startTestMode)
         const val ACTION_START_TEST = "com.nicitaacom.androidgsm.action.START_TEST"
         const val ACTION_STOP_TEST = "com.nicitaacom.androidgsm.action.STOP_TEST"
+        // the [CALL] test waits this long for the headset's phone link (it opens in ~60 ms) before it records
+        private const val TEST_LINK_WAIT_MS = 3_000L
 
         // SERVICE: GSM gateway mode. Waits for CALL_STARTED from backend, then:
         //   downlink — tinycap/VOC_REC_DL can stream codec-routed call audio to the browser;
@@ -402,11 +403,16 @@ class GsmService : Service() {
             .build()
     }
 
+    // TEST = the website's [CALL] in the gear menu (outreach-tool plan-09 task 71): the mic a dial would use right now,
+    // streamed to the website - the headset's phone link (the laptop's mic) when a headset that carries calls is
+    // connected, else the phone's own mic, silence included. The phone plays nothing back. SERVICE mode stays on
     private fun startTestMode() {
         if (isTestAudioActive) { log("Test audio already running"); return }
-        if (isServiceAudioActive) {
-            log("Stopping SERVICE audio before TEST start")
-            stopServiceMode()
+        // the mic is the lead's right now - the website's [CALL] goes back to off
+        if (callController.isCallActive || GsmInCallService.currentCall != null) {
+            log("🎤 [CALL] test not started: a call holds the mic")
+            Thread { try { cmdWsClient?.sendEvent("TEST_AUDIO_STOPPED", emptyMap()) } catch (_: Exception) {} }.start()
+            return
         }
         isTestAudioActive = true
         MainActivity.notifyTestActive(true)
@@ -417,7 +423,7 @@ class GsmService : Service() {
 
         if (baseUrl.isNullOrBlank() || bearerToken.isNullOrBlank() || deviceToken.isNullOrBlank()) {
             log("⚠️ Test audio unavailable: missing backend configuration")
-            isTestAudioActive = false
+            stopTestMode()
             return
         }
 
@@ -430,11 +436,21 @@ class GsmService : Service() {
                 }
                 if (cmdWsClient == null) {
                     log("❌ Cmd WS not available after 5s - TEST AUDIO aborted")
-                    isTestAudioActive = false
+                    stopTestMode()
                     return@Thread
                 }
 
-                val safeConfig = config ?: run { isTestAudioActive = false; return@Thread }
+                // the link before the capture - a capture started without it records the phone's own mic
+                musicCallLink.updIsMicTestOn(true)
+                if (musicCallLink.hasCallHeadset) {
+                    val linkDeadline = System.currentTimeMillis() + TEST_LINK_WAIT_MS
+                    while (!musicCallLink.isLinkOpen && System.currentTimeMillis() < linkDeadline) Thread.sleep(100)
+                    if (!musicCallLink.isLinkOpen) log("🎤 [CALL] test: the headset gave no phone link - the phone's own mic")
+                }
+                // a STOP_TEST came during the wait
+                if (!isTestAudioActive) return@Thread
+
+                val safeConfig = config ?: run { stopTestMode(); return@Thread }
                 audioWsHandlerRef.handler?.disconnect()
                 audioWsHandlerRef.handler = AudioWebSocketHandler(this@GsmService, safeConfig, log = log) { _: ShortArray -> }
                 val ws = audioWsHandlerRef.handler!!
@@ -443,14 +459,15 @@ class GsmService : Service() {
                 ws.connect(wsUrl, bearerToken, deviceToken)
                 val wsDeadline = System.currentTimeMillis() + 5000
                 while (!ws.isWsConnected && System.currentTimeMillis() < wsDeadline) Thread.sleep(100)
-                if (!ws.isWsConnected) { log("❌ Audio WS failed to connect — TEST aborted"); isTestAudioActive = false; return@Thread }
-                ws.startAudioPlayback()
+                if (!ws.isWsConnected) { log("❌ Audio WS failed to connect — TEST aborted"); stopTestMode(); return@Thread }
+                if (!isTestAudioActive) return@Thread
+                ws.isCaptureOnHeadsetLink = musicCallLink.isLinkOpen
                 ws.startAudioCapture()
                 cmdWsClient?.sendEvent("TEST_AUDIO_STARTED", emptyMap())
-                log("✅ TEST mode active: duplex browser<->android over websocket")
+                log("✅ [CALL] test: the ${if (ws.isCaptureOnHeadsetLink) "headset's" else "phone's own"} mic -> the website")
             } catch (error: Exception) {
                 log("ERROR starting test audio: ${error.message}")
-                isTestAudioActive = false
+                stopTestMode()
             }
         }.start()
     }
@@ -462,6 +479,8 @@ class GsmService : Service() {
         audioWsHandlerRef.handler?.stopAudioPlayback()
         audioWsHandlerRef.handler?.disconnect()
         audioWsHandlerRef.handler = null
+        // after the capture's own MODE_NORMAL - a song that still plays gets its link back
+        if (musicCallLinkLazy.isInitialized()) musicCallLink.updIsMicTestOn(false)
         Thread { try { cmdWsClient?.sendEvent("TEST_AUDIO_STOPPED", emptyMap()) } catch (_: Exception) {} }.start()
         log("🛑 TEST stopped")
     }
@@ -525,9 +544,16 @@ class GsmService : Service() {
             }
 
             when (normalizedType) {
-                "CALL_STARTED" -> callController.handleCallStarted(data, gsmDialer)
+                // a dial or an answer takes the mic - a [CALL] test that runs ends first
+                "CALL_STARTED" -> {
+                    if (isTestAudioActive) stopTestMode()
+                    callController.handleCallStarted(data, gsmDialer)
+                }
                 "CALL_ENDED" -> callController.handleCallEnded(gsmDialer)
-                "ANSWER_CALL" -> callController.handleAnswerCall(data)
+                "ANSWER_CALL" -> {
+                    if (isTestAudioActive) stopTestMode()
+                    callController.handleAnswerCall(data)
+                }
                 "IGNORE_CALL" -> callController.handleIgnoreCall()
                 "REJECT_CALL" -> callController.handleRejectCall()
                 "SET_MIC_MUTED" -> callController.handleSetMicMuted(data)
@@ -608,12 +634,8 @@ class GsmService : Service() {
                 "START_TEST" -> {
                     ensureRealtimeClientsInitialized()
                     startTestMode()
-                    MainActivity.notifyTestActive(true)
                 }
-                "STOP_TEST" -> {
-                    stopTestMode()
-                    MainActivity.notifyTestActive(false)
-                }
+                "STOP_TEST" -> stopTestMode()
                 else -> log("Unhandled command: $type")
             }
         } catch (e: Exception) {

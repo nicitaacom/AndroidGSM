@@ -27,6 +27,10 @@ import java.util.concurrent.Executors
  * Telecom closes the link at every hang-up (MODE_NORMAL + disconnectAudio) - the SCO broadcast and teardownCall's
  * afterCall open it again while the song plays. During a call Telecom owns the mode and the link: nothing here touches
  * them then.
+ *
+ * outreach-tool plan-09 task 71 - the website's [CALL] mic test wants the same link: a dial takes its uplink from the
+ * headset's mic over it (the laptop's mic), so the test records from there too. No headset = no link, the test records
+ * the phone's own mic - the same mic a dial would use.
  */
 class MusicCallLink(
     private val context: Context,
@@ -38,8 +42,10 @@ class MusicCallLink(
     // root `settings put` blocks up to 3 s - never on the main thread, never 2 at once
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    // the song plays - the link should be open whenever no call holds the audio
-    @Volatile private var isWanted = false
+    // the song plays / the [CALL] mic test runs - the link should be open whenever no call holds the audio
+    @Volatile private var isSongPlaying = false
+    @Volatile private var isMicTestOn = false
+    private val isWanted: Boolean get() = isSongPlaying || isMicTestOn
     @Volatile private var isScoConnected = false
     // the headset gave no phone link within SCO_OPEN_TIMEOUT_MS - the song stays on its music link until the song
     // pauses or stops, nothing asks the headset again meanwhile
@@ -78,6 +84,12 @@ class MusicCallLink(
     val isHoldingLink: Boolean
         get() = isWanted && !isLinkRefused
 
+    // GsmService's [CALL] mic test: a headset that carries calls is connected / its phone link is open right now
+    val hasCallHeadset: Boolean
+        get() = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+    val isLinkOpen: Boolean
+        get() = isScoConnected
+
     init {
         context.registerReceiver(scoReceiver, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
@@ -85,12 +97,25 @@ class MusicCallLink(
 
     // MusicPlayer: the song started (true) or paused / stopped (false). A new song while one plays changes nothing
     fun updIsSongPlaying(isPlaying: Boolean) {
-        if (isWanted == isPlaying) return
-        isWanted = isPlaying
+        if (isSongPlaying == isPlaying) return
+        isSongPlaying = isPlaying
+        updLink()
+    }
+
+    // GsmService: the website's [CALL] mic test started (true) or stopped (false)
+    fun updIsMicTestOn(isOn: Boolean) {
+        if (isMicTestOn == isOn) return
+        isMicTestOn = isOn
+        updLink()
+    }
+
+    // the end of one reason while the other still wants the link opens it again - the test's own capture stop set
+    // MODE_NORMAL under the song
+    private fun updLink() {
         // a pause or a new play asks the headset again
         isLinkRefused = false
         mainHandler.removeCallbacks(checkLinkOpened)
-        if (!isPlaying) executor.execute { closeLink() }
+        if (!isWanted) executor.execute { closeLink() }
         // the hang-up's MUSIC_PLAY comes while Telecom still holds the call for a moment - it waits for the call to go
         else if (isCallOn()) requestOpen(0)
         else executor.execute { openLink() }
@@ -102,7 +127,8 @@ class MusicCallLink(
     }
 
     fun release() {
-        isWanted = false
+        isSongPlaying = false
+        isMicTestOn = false
         executor.execute { closeLink() }
         runCatching { context.unregisterReceiver(scoReceiver) }
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
@@ -151,7 +177,7 @@ class MusicCallLink(
                 scoStartedAtMs = now
             }
             audioManager.isBluetoothScoOn = true
-            log("🎧 MusicCallLink: the song is on the headset's phone link")
+            log("🎧 MusicCallLink: the headset's phone link is open for ${if (isMicTestOn) "the [CALL] mic test" else "the song"}")
             // the song's route is the phone link now - a headset that never opens it leaves the song playing nowhere
             mainHandler.removeCallbacks(checkLinkOpened)
             if (!isScoConnected) mainHandler.postDelayed(checkLinkOpened, SCO_OPEN_TIMEOUT_MS)
