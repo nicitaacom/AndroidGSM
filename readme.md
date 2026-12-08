@@ -394,8 +394,8 @@ phone events as frames forwarded by the server over `/ws/audio`; GSM call/device
 `onConnected` automatically enters SERVICE-ready state if the phone is not already active;
 after a reconnect it re-announces SERVICE if needed. This state waits for `CALL_STARTED`
 and does not open call audio by itself. The frontend can also send `START_SERVICE` and
-`STOP_SERVICE`; TEST mode is started explicitly with `START_TEST` and is mutually exclusive
-with SERVICE.
+`STOP_SERVICE`; TEST mode (the website's [CALL] mic test) is started explicitly with `START_TEST` and
+runs while SERVICE stays on - a `CALL_STARTED` or an `ANSWER_CALL` ends it first.
 
 State sync is dual-path:
 1. **Immediate**: `SERVICE_STARTED` retries for up to 10s, polling connection readiness every 300ms. `SERVICE_STOPPED` is sent once.
@@ -482,7 +482,8 @@ AudioWebSocketHandler   WS duplex audio (/ws/audio).
                         Call mode: root tinycap reads the ALSA MultiMedia1 capture path.
                           It sends raw PCM16 to the browser on the phone-codec route; sending is
                           suppressed while generated ringback plays and when HFP carries the call.
-                        TEST mode: standard AudioRecord from mic.
+                        TEST mode: standard AudioRecord from the mic a dial would use (the headset's phone
+                          link or the phone's own mic), no "Mic vol" on the headset's mic.
                         Playback: Channel<ShortArray>(capacity=64) single-consumer coroutine.
                         AudioManager mode changes are gated on !isCallActive to avoid
                           overriding CallController's MODE_IN_CALL setup and Telecom's selected route.
@@ -645,7 +646,7 @@ large receive backlog, the hook plays chunks at 2x until it approaches live audi
 
 2. An optional START_SERVICE command is idempotent while SERVICE is already active.
    STOP_SERVICE turns it off; a later command WebSocket reconnect enters SERVICE-ready again.
-   START_TEST explicitly starts TEST and stops SERVICE first; START_SERVICE stops TEST first.
+   START_TEST starts TEST with SERVICE still on (none during a call); START_SERVICE stops TEST first.
 
 3. Frontend call() → POST /api/gsm/call-started { num, deviceToken, simAccountId, simComponentName }
    → server forwards gsm:call-started to the browser and sends { type:"command", cmdType:"CALL_STARTED", data:{number, simAccountId} } over the command channel
@@ -750,20 +751,21 @@ the browser's socket opens → POST /api/gsm/commands GET_CALL_LOG { limit: 50 }
 ## TEST mode flow
 
 ```
-Frontend clicks START TEST:
+Frontend clicks [CALL] in the gear menu (outreach-tool plan-09 task 71 - "what the lead hears"):
   → POST /api/gsm/commands { type: "START_TEST" }
   → server sends { type:"command", cmdType:"START_TEST" } over the command channel
-  → GsmService.handleWsCommand("START_TEST")
+  → GsmService.handleWsCommand("START_TEST") → startTestMode (a call on = TEST_AUDIO_STOPPED, nothing starts)
+  → MusicCallLink.updIsMicTestOn(true): a Bluetooth headset with a phone link (the laptop) → the link opens,
+    up to TEST_LINK_WAIT_MS; no headset → no link
   → AudioWebSocketHandler (callActive=false) → /ws/audio
-  → startAudioPlayback() + startAudioCapture() (uses mic, not tinycap)
+  → startAudioCapture() (AudioRecord, not tinycap): the headset's mic over the link, else the phone's own mic
   → CommandWebSocketClient.sendEvent("TEST_AUDIO_STARTED")
     → server: gsm:test-audio-started frame over the browser's /ws/audio → browser
-      → browser starts mic capture + audio playout
-        → bidirectional PCM16 audio over /ws/audio
+      → browser plays the phone's PCM16 - the phone plays nothing, the browser sends no mic
 
-Frontend clicks STOP TEST:
-  → POST /api/gsm/commands { type: "STOP_TEST" }
-  → GsmService stops test audio, sends TEST_AUDIO_STOPPED
+Frontend clicks [CALL] again / closes the gear menu / dials:
+  → POST /api/gsm/commands { type: "STOP_TEST" } (a CALL_STARTED / ANSWER_CALL stops it too)
+  → GsmService stops the capture, MusicCallLink.updIsMicTestOn(false), sends TEST_AUDIO_STOPPED
   → server: gsm:test-audio-stopped frame over the browser's /ws/audio → browser
 ```
 
@@ -875,7 +877,8 @@ paired to it: `MusicPlayer.kt`, an Android `MediaPlayer` streaming the song's si
 `MUSIC_PLAY { songUrl, positionSec, volumePercent, title }` / `MUSIC_SEEK` / `MUSIC_PAUSE` / `MUSIC_VOLUME { percent }`
 / `MUSIC_STOP` / `MUSIC_RESUME` (the player that holds this songUrl plays on at once, else a play). A `callLogId` in
 `MUSIC_PLAY` / `MUSIC_RESUME` = a call recording: the phone's own copy is played, `MusicCallLink` is not asked for the phone
-link (its switch was 2-3 s of silence, 25.11.2026). The phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
+link (its switch was 2-3 s of silence, 25.11.2026) - outreach-tool sends none since plan-09 task 70 (08.12.2026: a
+recording plays on the website only). The phone reports `MUSIC_STOPPED { reason }` when it stops on its own (slow internet, an error, a
 service restart) and never resumes by itself. No start in 5 s, or 3 buffering stalls in 60 s, is only a wait: the song
 goes on while the phone measures its own speed (`SpeedTest.kt`, up to 4 s each half): download on the song link itself,
 upload to the VPS's `/api/speed-test`. A measured half below 1 Mbit/s down or 0.5 Mbit/s up, or no half measured at
