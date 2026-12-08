@@ -231,7 +231,9 @@ cp app/src/main/assets/androidgsm.config.example.json app/src/main/assets/androi
 
 **Update = a push.** Every push to `production` -> GitHub Actions `.github/workflows/apk.yml` builds the APK -> the VPS
 -> SELF_UPDATE -> the phone installs it as root, nobody at the phone, no USB, no button. ⚙ Logs shows
-"⬆️ Updated <old> -> <new>" (works since 08.12.2026 17:06 - see "Update over the internet").
+"⬆️ Updated <old> -> <new>" (works since 08.12.2026 17:06 - see "Update over the internet"). The new build starts
+20 s after the install by itself, screen off too (`RootUtils.installUpdate`, since 08.12.2026 18:00) - before it MIUI
+held the start until somebody turned the screen on.
 
 **USB only once:** a phone with no AndroidGSM yet, or a phone whose build was signed with another key. Always `clean`
 (an incremental build made a 212 KB APK, 08.12.2026). `pm install` as root skips MIUI's "Install via USB" dialog:
@@ -375,8 +377,10 @@ AndroidGSM  GsmService.handleCommand("SELF_UPDATE") -> SelfUpdater
    │     "⏳ ... waits" and waits for a free line, never mid-dial. Never callController.isCallActive: it stayed
    │     true after a dial on 08.12.2026 and held the update from 16:31 to the reinstall
    │  1. GET <BACKEND_URL>/api/apk with its own bearer -> filesDir/update.apk
-   │  2. su: pm install -r -d update.apk   (-r keeps the mobile build's data)
-   │  3. Android stops the old process, starts the new one: MY_PACKAGE_REPLACED -> BootReceiver -> GsmService
+   │  2. su: a root shell outside AndroidGSM (setsid) starts a 20 s timer, then pm install -r -d update.apk at once
+   │     (-r keeps the mobile build's data)
+   │  3. Android stops the old process. The new one starts: MY_PACKAGE_REPLACED -> BootReceiver -> GsmService (MIUI
+   │     holds that broadcast while the screen is off) + the root shell's am start-foreground-service GsmService, 20 s
    ▼
 GsmService.onCreate  ──▶  ConfigReader: SharedPreferences "androidgsm_config" (the QR scanned once:
    │                       BACKEND_URL + bearer = your outreach-tool userId + device name) - kept by "-r"
