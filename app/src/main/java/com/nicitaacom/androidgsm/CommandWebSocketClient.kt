@@ -97,18 +97,20 @@ class CommandWebSocketClient(
         if (!isClosed.get()) scheduleReconnect()
     }
 
-    fun sendEvent(type: String, data: Map<String, Any> = emptyMap()) {
-        if (!isConnected) return
-        try {
+    // true = handed to the socket - PhoneLogForwarder keeps the lines of a false for the next connect
+    fun sendEvent(type: String, data: Map<String, Any> = emptyMap()): Boolean {
+        if (!isConnected) return false
+        return try {
             val payload = JSONObject().apply {
                 put("type", "event")
                 put("eventType", type)
                 put("deviceToken", deviceToken)
                 if (data.isNotEmpty()) put("data", JSONObject(data))
             }
-            ws?.send(payload.toString())
+            ws?.send(payload.toString()) == true
         } catch (e: Exception) {
             Log.e(TAG, "sendEvent error: ${e.message}")
+            false
         }
     }
 

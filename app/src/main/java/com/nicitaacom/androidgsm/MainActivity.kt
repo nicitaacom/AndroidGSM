@@ -91,6 +91,8 @@ class MainActivity : AppCompatActivity() {
         fun log(message: String) {
             android.util.Log.d(TAG, message)
             instance?.get()?.addLog(message)
+            // plan-09 task 72 - the VPS log too: /dialer ⚙ Logs shows the phone's own lines, no USB
+            PhoneLogForwarder.add(message)
         }
 
         // Called by GsmService whenever SERVICE mode starts/stops (boot auto-start, START_SERVICE /

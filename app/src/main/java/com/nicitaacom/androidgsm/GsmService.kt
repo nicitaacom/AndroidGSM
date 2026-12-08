@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
 import java.lang.ref.WeakReference
 
 class GsmService : Service() {
@@ -96,6 +97,10 @@ class GsmService : Service() {
         const val ACTION_STOP_TEST = "com.nicitaacom.androidgsm.action.STOP_TEST"
         // the [CALL] test waits this long for the headset's phone link (it opens in ~60 ms) before it records
         private const val TEST_LINK_WAIT_MS = 3_000L
+        // GET_PHONE_LOGCAT with no "lines" - ~20 min of Android's log on this phone
+        private const val PHONE_LOGCAT_DEFAULT_LINES = 5_000
+        // PhoneLogForwarder's queue holds 2000 - the newest lines win
+        private const val PHONE_LOGCAT_MAX_SENT_LINES = 1_500
 
         // SERVICE: GSM gateway mode. Waits for CALL_STARTED from backend, then:
         //   downlink — tinycap/VOC_REC_DL can stream codec-routed call audio to the browser;
@@ -132,6 +137,9 @@ class GsmService : Service() {
         try {
             AppContextHolder.ctx = applicationContext
             instance = WeakReference(this)
+            PhoneLogForwarder.start(this) { lines ->
+                cmdWsClient?.sendEvent("PHONE_LOG", mapOf("lines" to JSONArray(lines))) == true
+            }
             log("GsmService: onCreate called")
             SelfUpdater.takeUpdatedFrom(this)?.let { from -> log("⬆️ Updated $from -> ${BuildConfig.VERSION_NAME}") }
 
@@ -587,6 +595,16 @@ class GsmService : Service() {
                         bearer = config?.BACKEND_BEARER ?: "",
                     )
                 }
+                // plan-09 task 72 - Android's own log (bluetoothd, telecom, MIUI) to the VPS log, no USB. Straight to
+                // PhoneLogForwarder: thousands of lines would bury the phone screen's own log
+                "GET_PHONE_LOGCAT" -> Thread {
+                    val grep = data["grep"] as? String ?: ""
+                    val count = (data["lines"] as? Number)?.toInt() ?: PHONE_LOGCAT_DEFAULT_LINES
+                    val lines = runCatching { RootUtils.selectLogcatLines(count, grep) }.getOrDefault(emptyList())
+                        .takeLast(PHONE_LOGCAT_MAX_SENT_LINES)
+                    log("🪵 logcat: ${lines.size} line(s) of the newest $count${if (grep.isBlank()) "" else " holding \"$grep\""}")
+                    lines.forEach { line -> PhoneLogForwarder.add("🪵 $line") }
+                }.start()
                 "SET_GAIN" -> {
                     val mic = (data["micGain"] as? Number)?.toFloat()
                     val playback = (data["playbackGain"] as? Number)?.toFloat()

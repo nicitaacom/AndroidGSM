@@ -382,6 +382,16 @@ object RootUtils {
     private const val UPDATE_APK_PATH = "/data/local/tmp/androidgsm-update.apk"
     private const val UPDATE_INSTALL_TIMEOUT_SEC = 120L
 
+    // GET_PHONE_LOGCAT (plan-09 task 72): the newest `count` lines of Android's whole log - other processes too
+    // (bluetoothd, telecom), which only root reads - then only the ones holding `grep` (any case)
+    fun selectLogcatLines(count: Int, grep: String): List<String> {
+        val (_, output) = runSuCommand("logcat -d -v time -t ${count.coerceIn(1, LOGCAT_MAX_LINES)}", LOGCAT_TIMEOUT_SEC)
+        return output.lines().filter { line -> line.isNotBlank() && (grep.isBlank() || line.contains(grep, ignoreCase = true)) }
+    }
+
+    private const val LOGCAT_MAX_LINES = 20_000
+    private const val LOGCAT_TIMEOUT_SEC = 15L
+
     // a class inside this very APK run as uid 0 through Android's own java runner - for the calls a normal build of
     // AndroidGSM has no permission for (RootBluetooth, RootSim). apkPath = context.applicationInfo.sourceDir
     private fun runApkClassAsRoot(apkPath: String, className: String, args: String, timeoutSec: Long): Pair<Int, String> =
