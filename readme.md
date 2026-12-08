@@ -785,6 +785,8 @@ and sends the list to the backend via `CommandWebSocketClient.sendEvent("SIM_LIS
 Each SIM in that list holds `number` - the laptop shows it under the carrier label (two "Telekom.de" SIMs read the
 same without it):
 
+Telekom / Congstar / fraenk / 1&1: *135# (shows your actual number)
+
 ```
 SIM table number (SubscriptionManager)  ──empty (MIUI hands an empty list)──▶  SimNumberReader.select (SharedPreferences)
                                                                                  ──empty──▶ ""
