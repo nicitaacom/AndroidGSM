@@ -382,6 +382,62 @@ object RootUtils {
     private const val UPDATE_APK_PATH = "/data/local/tmp/androidgsm-update.apk"
     private const val UPDATE_INSTALL_TIMEOUT_SEC = 120L
 
+    // a class inside this very APK run as uid 0 through Android's own java runner - for the calls a normal build of
+    // AndroidGSM has no permission for (RootBluetooth, RootSim). apkPath = context.applicationInfo.sourceDir
+    private fun runApkClassAsRoot(apkPath: String, className: String, args: String, timeoutSec: Long): Pair<Int, String> =
+        runSuCommand("CLASSPATH='$apkPath' app_process /system/bin com.nicitaacom.androidgsm.$className $args", timeoutSec)
+
+    // RootBluetooth - the pairing confirm. "" = done, else why not
+    fun runRootBluetooth(apkPath: String, action: String, address: String): String {
+        if (!Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$").matches(address)) return "bad address $address"
+        val (exit, output) = runApkClassAsRoot(apkPath, "RootBluetooth", "$action $address", ROOT_BLUETOOTH_TIMEOUT_SEC)
+        return if (exit == 0 && output.contains("ok $action")) "" else "exit=$exit $output".take(300)
+    }
+
+    // BluetoothTrust holds the pairing broadcast open while this runs - Android gives a foreground broadcast 10 s
+    private const val ROOT_BLUETOOTH_TIMEOUT_SEC = 8L
+
+    // Android's own list of paired devices: 1 "[<address>]" section per device, its link key in it
+    private const val BLUETOOTH_CONFIG_DIR = "/data/misc/bluedroid"
+    private val BLUETOOTH_ADDRESS_FORMAT = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+
+    // the paired device's section, link key included - null = not paired, or no key in it yet
+    fun selectBluetoothBondSection(address: String): String? {
+        if (!BLUETOOTH_ADDRESS_FORMAT.matches(address)) return null
+        val lowerAddress = address.lowercase(java.util.Locale.ROOT)
+        val (exit, output) = runSuCommand("sed -n '/^\\[$lowerAddress\\]/,/^\\[/p' $BLUETOOTH_CONFIG_DIR/bt_config.conf")
+        if (exit != 0) return null
+        // the range ends on the next device's header - not part of this section
+        val lines = output.lines().filterIndexed { index, line -> index == 0 || !line.startsWith("[") }
+        return lines.joinToString("\n").takeIf { section -> section.lines().any { it.startsWith("LinkKey =") } }
+    }
+
+    // the kept section back into the list: Bluetooth off (Android's Bluetooth sets its list down at off, never over
+    // this edit), the address's section out, the kept one in - only a list that still holds [Adapter] replaces the
+    // old one - Bluetooth on. sectionPath = a file of AndroidGSM's own. true = the list holds the section again
+    fun insertBluetoothBondSection(address: String, sectionPath: String): Boolean {
+        if (!BLUETOOTH_ADDRESS_FORMAT.matches(address)) return false
+        val lowerAddress = address.lowercase(java.util.Locale.ROOT)
+        val dir = BLUETOOTH_CONFIG_DIR
+        val (_, output) = runSuCommand(
+            listOf(
+                "svc bluetooth disable",
+                "for i in 1 2 3 4 5 6 7 8 9 10; do [ \"\$(settings get global bluetooth_on)\" = 0 ] && break; sleep 1; done",
+                "sleep 2",
+                "awk -v s='[$lowerAddress]' '/^\\[/{skip=(\$0==s)} !skip' $dir/bt_config.conf > $dir/bt_config.new" +
+                    " && cat '$sectionPath' >> $dir/bt_config.new" +
+                    " && grep -q '^\\[Adapter\\]' $dir/bt_config.new" +
+                    " && cat $dir/bt_config.new > $dir/bt_config.conf && echo inserted",
+                "rm -f $dir/bt_config.new",
+                "svc bluetooth enable",
+            ).joinToString("\n"),
+            BLUETOOTH_BOND_INSERT_TIMEOUT_SEC,
+        )
+        return output.contains("inserted")
+    }
+
+    private const val BLUETOOTH_BOND_INSERT_TIMEOUT_SEC = 30L
+
     // the call link (HFP) and music (A2DP) - Settings.Global's own key prefixes, the address in upper case
     private val BLUETOOTH_PRIORITY_PREFIXES = listOf("bluetooth_headset_priority_", "bluetooth_a2dp_sink_priority_")
     private const val BLUETOOTH_AUTO_CONNECT = 1000

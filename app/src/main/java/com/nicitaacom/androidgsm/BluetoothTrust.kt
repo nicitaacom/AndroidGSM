@@ -15,21 +15,65 @@ import android.content.IntentFilter
  * - Bluetooth on: at the service start and at every look below
  * - every paired device connects its call link + music with no confirm (RootUtils.trustBluetoothDevice) - at the
  *   service start, and a new pairing at its bond
- * - every LOOK_EVERY_MS with no call link up: the phone opens it to each paired computer (the laptop) itself
+ * - a new pairing gets its yes from the phone itself, as root (RootBluetooth "confirm") - no pair dialog, no code
+ * - FIRST_LOOK_AFTER_MS after the start, then every LOOK_EVERY_MS with no call link up: the phone opens it to the
+ *   device of its last call link - none yet = to each paired computer (the laptop)
+ * - that device's pairing gone after a reboot -> put back from the phone's own copy (BluetoothBondBackup)
  */
 class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
     @Volatile private var headsetProxy: BluetoothHeadset? = null
     @Volatile private var isRunning = false
     private var lookThread: Thread? = null
+    private val bondBackup = BluetoothBondBackup(context, log)
+
+    // the pair dialog's yes, given as root - the dialog (Settings' receiver, priority 0) never opens. A root answer
+    // that failed lets the broadcast go on, so the dialog opens for a person next to the phone
+    private val pairingReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(receiverContext: Context, intent: Intent) {
+            val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
+            val variant = intent.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, BluetoothDevice.ERROR)
+            val pendingResult = goAsync()
+            // su + app_process take ~1-2 s - its own thread, the broadcast waits for pendingResult.finish
+            Thread {
+                val failedWhy = RootUtils.runRootBluetooth(context.applicationInfo.sourceDir, "confirm", device.address)
+                if (failedWhy.isEmpty()) pendingResult.abortBroadcast()
+                pendingResult.finish()
+                val name = runCatching { device.name }.getOrNull() ?: device.address
+                log(
+                    if (failedWhy.isEmpty()) "🔵 Bluetooth: pairing with $name confirmed by the phone itself, no code"
+                    else "⚠️ Bluetooth: pairing with $name not confirmed (variant $variant) - $failedWhy",
+                )
+            }.start()
+        }
+    }
+
+    // the device of every call link that comes up - the one the phone opens its call link to after a reboot
+    private val callLinkReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(receiverContext: Context, intent: Intent) {
+            if (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED) != BluetoothProfile.STATE_CONNECTED) return
+            val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_LAST_CALL_LINK_ADDRESS, device.address).apply()
+        }
+    }
 
     private val bondReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         override fun onReceive(receiverContext: Context, intent: Intent) {
-            val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
-            if (bondState != BluetoothDevice.BOND_BONDED) return
             val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
-            // su blocks up to 3 s - its own thread
-            Thread { trust(device) }.start()
+            when (intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)) {
+                // su blocks up to 3 s - its own thread
+                BluetoothDevice.BOND_BONDED -> Thread {
+                    trust(device)
+                    runCatching { Thread.sleep(BluetoothBondBackup.BOND_SETTLE_MS) }
+                    bondBackup.keep(device.address)
+                }.start()
+                // a pairing removed on purpose (BondStateMachine: removeBond -> reason 9) drops its copy. A pairing the
+                // stack deleted after a failed key check sends reason 0 - its copy stays for the restore
+                BluetoothDevice.BOND_NONE ->
+                    if (intent.getIntExtra(EXTRA_UNBOND_REASON, -1) == UNBOND_REASON_REMOVED) bondBackup.drop(device.address)
+            }
         }
     }
 
@@ -48,14 +92,22 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         if (isRunning) return
         isRunning = true
         context.registerReceiver(bondReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
+        context.registerReceiver(pairingReceiver, IntentFilter(BluetoothDevice.ACTION_PAIRING_REQUEST).apply { priority = IntentFilter.SYSTEM_HIGH_PRIORITY - 1 })
+        context.registerReceiver(callLinkReceiver, IntentFilter(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED))
         lookThread = Thread {
             turnBluetoothOn()
-            selectPairedDevices().forEach { trust(it) }
+            val pairedDevices = selectPairedDevices()
+            pairedDevices.forEach { trust(it) }
+            // the copy follows the current key - a pairing made before AndroidGSM kept copies gets its 1st one here
+            selectLastCallLinkAddress()?.let { address -> if (pairedDevices.any { it.address == address }) bondBackup.keep(address) }
             BluetoothAdapter.getDefaultAdapter()?.getProfileProxy(context, headsetListener, BluetoothProfile.HEADSET)
+            var waitMs = FIRST_LOOK_AFTER_MS
             while (isRunning) {
-                runCatching { Thread.sleep(LOOK_EVERY_MS) }
+                runCatching { Thread.sleep(waitMs) }
+                waitMs = LOOK_EVERY_MS
                 if (!isRunning) break
                 turnBluetoothOn()
+                restoreLastPairing()
                 connectLaptopCallLink()
             }
         }.apply { isDaemon = true; start() }
@@ -66,6 +118,8 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         isRunning = false
         lookThread?.interrupt()
         runCatching { context.unregisterReceiver(bondReceiver) }
+        runCatching { context.unregisterReceiver(pairingReceiver) }
+        runCatching { context.unregisterReceiver(callLinkReceiver) }
         headsetProxy?.let { proxy -> BluetoothAdapter.getDefaultAdapter()?.closeProfileProxy(BluetoothProfile.HEADSET, proxy) }
         headsetProxy = null
     }
@@ -79,18 +133,34 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         log(if (isTurningOn) "🔵 Bluetooth was off - turned on" else "⚠️ Bluetooth is off and did not turn on")
     }
 
-    // no call link up -> the phone opens it to every paired computer: BluetoothHeadset.connect is hidden on Android 10,
-    // RootUtils.trustGateway opens the hidden API to AndroidGSM
+    private fun selectLastCallLinkAddress(): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_LAST_CALL_LINK_ADDRESS, null)
+
+    // the device of the last call link no longer paired (deleted by Android's Bluetooth after a reboot) -> its copy back
+    private fun restoreLastPairing() {
+        val lastAddress = selectLastCallLinkAddress() ?: return
+        if (selectPairedDevices().any { it.address == lastAddress }) return
+        // the restore turns Bluetooth off for ~5 s - never under a call (a headset may carry it)
+        if (GsmInCallService.currentCall != null) return
+        bondBackup.restore(lastAddress)
+    }
+
+    // no call link up -> the phone opens it to the device of its last call link, still paired - none = to every paired
+    // computer: BluetoothHeadset.connect is hidden on Android 10, RootUtils.trustGateway opens the hidden API to AndroidGSM
     @Suppress("MissingPermission")
     private fun connectLaptopCallLink() {
         val proxy = headsetProxy ?: return
         if (runCatching { proxy.connectedDevices.isNotEmpty() }.getOrDefault(true)) return
-        val computers = selectPairedDevices().filter { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER }
-        for (computer in computers) {
+        val pairedDevices = selectPairedDevices()
+        val lastAddress = selectLastCallLinkAddress()
+        val lastDevice = pairedDevices.firstOrNull { it.address == lastAddress }
+        val callLinkDevices = lastDevice?.let { listOf(it) }
+            ?: pairedDevices.filter { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER }
+        for (device in callLinkDevices) {
             val isAsked = runCatching {
-                BluetoothHeadset::class.java.getMethod("connect", BluetoothDevice::class.java).invoke(proxy, computer) as Boolean
+                BluetoothHeadset::class.java.getMethod("connect", BluetoothDevice::class.java).invoke(proxy, device) as Boolean
             }.getOrDefault(false)
-            val name = runCatching { computer.name }.getOrNull() ?: computer.address
+            val name = runCatching { device.name }.getOrNull() ?: device.address
             log(if (isAsked) "🔵 Bluetooth: call link to $name asked for" else "⚠️ Bluetooth: call link to $name not asked - hidden API closed")
         }
     }
@@ -114,5 +184,12 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
     private companion object {
         // 1 look a minute: a dropped call link is back within a minute, the radio stays asleep in between
         const val LOOK_EVERY_MS = 60_000L
+        // after a reboot the call link is back in ~10 s - the headset proxy is bound by then
+        const val FIRST_LOOK_AFTER_MS = 10_000L
+        const val PREFS_NAME = "bluetoothTrust"
+        const val KEY_LAST_CALL_LINK_ADDRESS = "lastCallLinkAddress"
+        // BluetoothDevice.EXTRA_REASON + UNBOND_REASON_REMOVED - hidden on Android 10, the same values it sends
+        const val EXTRA_UNBOND_REASON = "android.bluetooth.device.extra.REASON"
+        const val UNBOND_REASON_REMOVED = 9
     }
 }
