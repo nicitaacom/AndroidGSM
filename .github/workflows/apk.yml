@@ -33,8 +33,10 @@ jobs:
       - name: Config asset
         run: cp app/src/main/assets/androidgsm.config.example.json app/src/main/assets/androidgsm.config.json
 
+      # gradle.properties turns SDK downloads off for the laptop's distro SDK - here the runner's own SDK may lack
+      # compileSdk 36, so the build may fetch it
       - name: Build
-        run: ./gradlew clean assembleDebug
+        run: ./gradlew -Pandroid.builder.sdkDownload=true clean assembleDebug
 
       - name: Send to the VPS
         run: |
