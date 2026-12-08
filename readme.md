@@ -304,7 +304,7 @@ Ranking by "no Raspberry Pi, the SIM stays in this phone at home": 1 (best sound
 work) > 3 (quickest test, worst sound) > 4 (largest build). A Raspberry Pi Zero 2 W as the HFP headset stays the road with
 the least new code - the same BlueZ + PipeWire road this laptop already proved (26.11.2026).
 
-## Update over the internet (outreach-tool Dialer plan-09 task 68) - built 08.12.2026, waits for 2 secrets + 1 USB install
+## Update over the internet (outreach-tool Dialer plan-09 task 68) - works since 08.12.2026 17:06
 
 His words 08.12.2026: _"so when it will be in another country I don't need to fly there just to reinstall"_ +
 _"no necessery to have a button"_ + _"web socket since we decided to use only that"_. A push updates the phone by itself,
@@ -315,8 +315,8 @@ git push (AndroidGSM, production)
    │
    ▼
 GitHub Actions  .github/workflows/apk.yml
-   │  ./gradlew clean assembleDebug, signed with the SAME debug keystore as this laptop's builds
-   │  (GitHub secret ANDROID_DEBUG_KEYSTORE_B64) - another key and Android refuses the update
+   │  ./gradlew clean assembleDebug, signed with the keystore of the GitHub secret ANDROID_DEBUG_KEYSTORE_B64,
+   │  passed by name (-Pandroid.injected.signing.store.file) - another key and Android refuses the update
    ▼
 PUT https://gsm.nexgem.studio/api/apk   (GitHub secret APK_UPLOAD_TOKEN = the VPS env var of the same name)
    │  body = gsm-v.<versionName>.apk, header X-Version = versionName
@@ -325,7 +325,9 @@ gsm-outreach-tool  keeps the newest APK on disk (os.tmpdir()/androidgsm-latest.a
    │  to every phone on /ws/audio?role=android-cmd - and to a phone that connects later, at its connect
    ▼
 AndroidGSM  GsmService.handleCommand("SELF_UPDATE") -> SelfUpdater
-   │  0. its own versionName -> skips; a dial on the phone -> waits for a free line, never mid-dial
+   │  0. its own versionName -> skips; a dial in Android's own call list (TelecomManager.isInCall) -> logs
+   │     "⏳ ... waits" and waits for a free line, never mid-dial. Never callController.isCallActive: it stayed
+   │     true after a dial on 08.12.2026 and held the update from 16:31 to the reinstall
    │  1. GET <BACKEND_URL>/api/apk with its own bearer -> filesDir/update.apk
    │  2. su: pm install -r -d update.apk   (-r keeps the mobile build's data)
    │  3. Android stops the old process, starts the new one: MY_PACKAGE_REPLACED -> BootReceiver -> GsmService
@@ -338,12 +340,42 @@ GsmService.onCreate  ──▶  ConfigReader: SharedPreferences "androidgsm_conf
 ```
 
 What makes the phone re-scan the QR: an uninstall, "Clear data", or a build with another signing key - never a
-SELF_UPDATE. The 1st build that knows SELF_UPDATE goes over USB once.
+SELF_UPDATE. Every phone of every EA gets the same APK from GitHub Actions, so they all share 1 key; a phone with
+a laptop build updates only when that laptop signs with the same keystore. Every step logs to /dialer ⚙ Logs
+(see "The phone's own log on the website"), e.g. `⚠️ Update ... not installed: ... INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 
 Code: `.github/workflows/apk.yml`, `SelfUpdater.kt`, `RootUtils.installUpdate`, `BootReceiver` (MY_PACKAGE_REPLACED),
-gsm-outreach-tool `PUT` / `GET /api/apk` + `sendSelfUpdate`. Still to do once: the GitHub secrets
-`ANDROID_DEBUG_KEYSTORE_B64` (`base64 -w0 ~/.config/.android/debug.keystore` - the key this laptop signs with, SHA256
-`02:11:A4:...:14:41`) + `APK_UPLOAD_TOKEN`, the same `APK_UPLOAD_TOKEN` in the VPS env.
+gsm-outreach-tool `PUT` / `GET /api/apk` + `sendSelfUpdate`. Set once: the GitHub secrets
+`ANDROID_DEBUG_KEYSTORE_B64` (`base64 -w0 <keystore>`) + `APK_UPLOAD_TOKEN`, the same `APK_UPLOAD_TOKEN` in the VPS env.
+
+## The phone's own log on the website (outreach-tool Dialer plan-09 task 72, 08.12.2026)
+
+His words: _"fix this issue so it logs so here"_ + _"so you never again need to aske me "hey plug USB""_.
+
+```
+MainActivity.log(line)  ──▶  PhoneLogForwarder.add  ──▶  every 1 s: PHONE_LOG { lines } on /ws/audio?role=android-cmd
+                                                            │ not sent (boot, Wi-Fi off, a VPS redeploy)
+                                                            ▼
+                                     filesDir/phone-log-unsent.txt  ──▶  sent first at the next send that goes through
+a crash  ──▶  the queue + the stack trace go to that file before the process stops
+gsm-outreach-tool  ──▶  1 serverLog line each: "📱 [dd.mm HH:mm:ss] <line>" (the phone's own time)
+               ──▶  /dialer ⚙ Logs + outreach-tool .claude/tools/gsm-logs.py, per EA (the log lines live per bearer)
+CONNECTED_EXPLICIT  ──▶  "event: CONNECTED_EXPLICIT from <device> (AndroidGSM <versionName>)" - the version, no USB
+```
+
+Android's own log (bluetoothd, telecom, MIUI), which only root reads: POST `/api/commands`
+`{ deviceToken, commands: { type: "GET_PHONE_LOGCAT", data: { lines: 5000, grep: "bluetooth" } } }` -> `🪵` lines in
+the same Logs.
+
+## A USB cable opens no window (outreach-tool Dialer plan-09 task 73, 08.12.2026)
+
+His words: _"remove that UI that appears every time I plug in USB"_ + _"debugging should be allowed by default
+including making phone calls"_ + _"should work for everyone with android 10+ with root"_.
+`RootUtils.trustUsbCable` at every GsmService start: `persist.sys.usb.config mtp,adb` (File transfer + debugging from
+the plug on), MIUI's "Use USB for" chooser off (`pm disable ...UsbModeChooserReceiver`), `persist.security.adbinput 1`
+(adb dials + taps), and `/data/adb/post-fs-data.d/androidgsm-adb-no-confirm.sh` (`resetprop ro.adb.secure 0` before
+adbd starts - no "Allow USB debugging?" for any computer from the next boot). A part the phone lacks (no MIUI, no
+resetprop) is skipped. Cost: any computer on the cable gets adb with no tap.
 
 ## To take a screenshot (so you don't transfer it via USB)
 
