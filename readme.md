@@ -207,6 +207,10 @@ Since 06.11.2026 the phone reads its config from a QR code: on the laptop open /
 (`BACKEND_URL` = the VPS, `BACKEND_BEARER` = the signed-in user's userId) -> on the phone tap **SCAN CONFIG** -> the
 service restarts as that user. The scan lives in SharedPreferences (`ConfigStore.kt`) and wins over the json below.
 
+Since 08.12.2026 (outreach-tool Dialer plan-09 task 67) the QR also holds `SIM_PINS` `{ "<SIM_LIST id>": "<PIN>" }` once
+a SIM PIN is typed under that SIM in the gear menu. The phone keeps it in prefs `androidgsm_sim_pins` (a QR without
+`SIM_PINS` keeps the PINs scanned before) and `SimPinEntry` types it after every reboot - see the component list.
+
 A build without a scan reads `app/src/main/assets/androidgsm.config.json` instead (a dev shortcut):
 
 ```bash
@@ -501,7 +505,26 @@ RootUtils               su -c with a 3 s timeout (120 s for installUpdate) + str
 BluetoothTrust          (plan-09 task 66) every paired device: bluetooth_headset_priority_<address> +
                           bluetooth_a2dp_sink_priority_<address> = 1000 through root, so the laptop's call link
                           connects with no confirm on the phone. Bluetooth on at the start + every 60 s; no call link
-                          up -> BluetoothHeadset.connect to each paired computer.
+                          up (10 s after the start, then every 60 s) -> BluetoothHeadset.connect to the device of the
+                          last call link (prefs "bluetoothTrust" lastCallLinkAddress), none saved = each paired computer.
+                        A new pairing: ACTION_PAIRING_REQUEST (priority 999) -> RootUtils.runRootBluetooth "confirm" ->
+                          RootBluetooth.main as uid 0 (Android's own java runner) -> setPairingConfirmation(true) -> the
+                          broadcast is aborted, the pair dialog never opens. A root answer that failed -> the dialog opens.
+
+BluetoothBondBackup     (plan-09 task 66) Android 10 deletes a pairing when the laptop reconnects in the same second the
+                          phone's Bluetooth turns on after a boot (the key check fails). A pairing -> its section of
+                          bt_config.conf copied into AndroidGSM's files/bluetooth_bond_<address>.conf (root). The last
+                          call link device not paired at a look -> svc bluetooth disable -> the section back -> enable.
+                          A removal on purpose (BOND_STATE_CHANGED reason 9) drops the copy. Never under a call.
+
+SimPinEntry             (plan-09 task 67) at the service start + every SIM_STATE_CHANGED: a slot in PIN_REQUIRED with a
+                          kept PIN (ConfigStore SIM_PINS, by ICCID) and 2+ tries left -> RootSim "unlock" as uid 0
+                          (ITelephony.supplyPinReportResultForSubscriber) -> still locked after 10 s = the PIN is wrong,
+                          never sent again. RootSim "attempts" = an empty PIN, the tries left, none used.
+
+CallScreenUpright       (plan-09 task 69) GsmInCallService's 1st call -> accelerometer_rotation 0 + user_rotation 0,
+                          the last call's end -> the 2 values from before the call. Auto-rotate turned on in a call ->
+                          kept for after it, off again at once (ContentObserver). Every screen, MIUI's own too.
 
 RootUtils.trustGateway  (plan-09 task 66) at every service start: pm grant of every asked permission, Doze whitelist,
                           appops RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / MIUI autostart 10008, hidden_api_policy 1.
