@@ -29,14 +29,14 @@ object RootUtils {
         suPaths.firstOrNull { File(it).exists() } ?: "su"
     }
 
-    private fun runSuCommand(command: String): Pair<Int, String> {
+    private fun runSuCommand(command: String, timeoutSec: Long = 3): Pair<Int, String> {
         val process = Runtime.getRuntime().exec(arrayOf(suBin, "-c", command))
         // Drain streams on separate threads to avoid blocking waitFor()
         var out = ""
         var err = ""
         val outThread = Thread { try { out = process.inputStream.bufferedReader().readText() } catch (_: Exception) {} }.also { it.start() }
         val errThread = Thread { try { err = process.errorStream.bufferedReader().readText() } catch (_: Exception) {} }.also { it.start() }
-        val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = process.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
         if (!finished) {
             process.destroyForcibly()
             outThread.interrupt()
@@ -367,6 +367,20 @@ object RootUtils {
             .onEach { (exit, output) -> Log.w(TAG, "⚠️ trustGateway step failed (exit=$exit): $output") }
             .isEmpty()
     }
+
+    // SELF_UPDATE (plan-09 task 68): a newer build of AndroidGSM over the one running - "-r" keeps its data (the QR scanned
+    // once), "-d" takes an older versionCode too. Android stops this process during the install, so the answer comes
+    // back only when the install fails. /data/local/tmp: pm reads it, the mobile build's own folder it does not
+    fun installUpdate(apkPath: String): String {
+        val (exit, output) = runSuCommand(
+            "cp '$apkPath' $UPDATE_APK_PATH && chmod 644 $UPDATE_APK_PATH && pm install -r -d $UPDATE_APK_PATH",
+            UPDATE_INSTALL_TIMEOUT_SEC,
+        )
+        return if (exit == 0) "" else "exit=$exit $output".take(300)
+    }
+
+    private const val UPDATE_APK_PATH = "/data/local/tmp/androidgsm-update.apk"
+    private const val UPDATE_INSTALL_TIMEOUT_SEC = 120L
 
     // the call link (HFP) and music (A2DP) - Settings.Global's own key prefixes, the address in upper case
     private val BLUETOOTH_PRIORITY_PREFIXES = listOf("bluetooth_headset_priority_", "bluetooth_a2dp_sink_priority_")

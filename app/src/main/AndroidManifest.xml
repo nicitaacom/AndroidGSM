@@ -130,6 +130,7 @@
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
         <!-- a STOP reply -> the phone's own opt-out list + SMS_OPT_OUT over /ws/cmd; only the system may send this broadcast -->

@@ -51,6 +51,10 @@ class GsmService : Service() {
     private val musicCallLink: MusicCallLink by musicCallLinkLazy
     // plan-09 task 66 - the laptop (any paired device) connects its call link with no confirm on the phone
     private val bluetoothTrust by lazy { BluetoothTrust(this, log) }
+    // plan-09 task 68 - SELF_UPDATE from the VPS after a push: waits for a free line, installs through root
+    private val selfUpdater by lazy {
+        SelfUpdater(this, log, isCallOn = { callController.isCallActive || GsmInCallService.currentCall != null })
+    }
     // SEND_SMS (outreach-tool /dbr SMS blast) - lazy so a service that never sends an SMS registers no receiver
     private val smsControllerLazy = lazy { SmsController(context = this, cmdWsClient = { cmdWsClient }, log = log) }
     private val smsController: SmsController by smsControllerLazy
@@ -128,6 +132,7 @@ class GsmService : Service() {
             AppContextHolder.ctx = applicationContext
             instance = WeakReference(this)
             log("GsmService: onCreate called")
+            SelfUpdater.takeUpdatedFrom(this)?.let { from -> log("⬆️ Updated $from -> ${BuildConfig.VERSION_NAME}") }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val manager = getSystemService(NotificationManager::class.java)
@@ -311,7 +316,11 @@ class GsmService : Service() {
                             // + the phone's own call state: the VPS keeps it, the laptop's status poll reads it, so
                             // its card follows the phone even when one CALL_ENDED / CALL_CONNECTED event went missing
                             stateProvider = {
-                                mapOf("isServiceActive" to isServiceAudioActive, "isTestActive" to isTestAudioActive) +
+                                mapOf(
+                                    "isServiceActive" to isServiceAudioActive,
+                                    "isTestActive" to isTestAudioActive,
+                                    "versionName" to BuildConfig.VERSION_NAME,
+                                ) +
                                     callController.callStateMap()
                             },
                             onConnected = {
@@ -541,6 +550,11 @@ class GsmService : Service() {
                 "MUSIC_STOP" -> musicPlayer.stop(reason = null)
                 "REBOOT_PHONE" -> rebootPhone()
                 "AUDIO_CHUNK" -> { /* legacy path — audio flows over the audio channel, not the command channel */ }
+                "SELF_UPDATE" -> selfUpdater.handle(
+                    version = data["version"] as? String ?: "",
+                    backendUrl = config?.BACKEND_URL ?: "",
+                    bearer = config?.BACKEND_BEARER ?: "",
+                )
                 "SET_GAIN" -> {
                     val mic = (data["micGain"] as? Number)?.toFloat()
                     val playback = (data["playbackGain"] as? Number)?.toFloat()
