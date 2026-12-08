@@ -68,6 +68,7 @@
         <!-- Call screen — shown during active calls (required as default dialer) -->
         <activity
             android:name=".CallActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
@@ -75,7 +76,8 @@
             android:theme="@style/Theme.AndroidGSM"
             android:excludeFromRecents="true" />
 
-        <activity android:name=".MainActivity" android:exported="true">
+        <!-- portrait only: sideways the layout does not fit, and a dial never needs it -->
+        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
