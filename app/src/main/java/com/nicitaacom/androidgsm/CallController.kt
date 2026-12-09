@@ -104,9 +104,8 @@ class CallController(
     private val maxVoiceVolume: Int
         get() = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
 
-    // Start / end cues (res/raw/start_call.mp3, end_call.mp3). Owned here, not by GsmInCallService,
-    // because a browser-driven call has EAR_S/SPK muted + voice volume 0 from dial time and only
-    // this class may lift that around a clip — a clip started into the mute is just a click.
+    // Start / end cues (res/raw/start_call.mp3, end_call.mp3) of a manual call - a browser-driven call gets none, the
+    // website plays its own. Owned here, not by GsmInCallService: this class knows which call is which.
     private val callSounds = CallSounds(context, log)
 
     // plan-06 task 2: records every answered call while "record every call" is on
@@ -257,19 +256,13 @@ class CallController(
         Thread {
             try {
 
-                // "Call started" cue on the phone. A browser-driven call has been quiet since
-                // handleCallStarted — make the phone audible (max voice volume + mixer), let the
-                // whole clip play out, then mute the mixer again so the phone on the desk stays
-                // quiet (applyPhoneAudibility() settles volume + mixer below). A manual call keeps
-                // whatever volume the operator set. Blocking on the clip's own completion, not a
-                // fixed sleep: in-call playback starts late on this HAL and flipping the mixer
-                // mid-clip chopped the cue to a click.
-                // A browser-driven dial with no headset on the phone gets no cue here - the website plays its own start
-                // sound, the phone on the desk stays silent
-                val isStartCueOnPhone = !browserDrivenCall || isHeadsetCarryingCall()
-                if (browserDrivenCall && isStartCueOnPhone) liftQuietState()
-                if (isStartCueOnPhone) callSounds.playBlocking(R.raw.start_call)
-                if (browserDrivenCall && isStartCueOnPhone) RootUtils.mutePhoneSpeaker()
+                // "Call started" cue on the phone - a manual call only, at the volume the operator set. Blocking on
+                // the clip's own completion: in-call playback starts late on this HAL.
+                // A browser-driven call plays no sound of the phone's own: the website plays its start sound on the
+                // laptop - the one place he listens, a headset paired to the phone included (the laptop is that headset,
+                // its cue came twice there). The phone stays quiet from handleCallStarted on, its voice volume never at
+                // the max a cue needs - Telecom's own "call ended" tone plays at that volume once the call link closes
+                if (!browserDrivenCall) callSounds.playBlocking(R.raw.start_call)
 
                 val captureEnabled = RootUtils.enableIncallMusicCapture()
                 log("📞 Incall capture path: $captureEnabled")
@@ -358,7 +351,7 @@ class CallController(
         dialSubscriptionId = null
         // Cleared so the next call's connect signal is honored; the old value says whether this
         // call ever connected (busy / no answer never did).
-        val wasConnected = callConnectedHandled.getAndSet(false)
+        callConnectedHandled.set(false)
         callAnsweredSent.set(false)
         val wasBrowserDriven = browserDrivenCall
         browserDrivenCall = false
@@ -368,24 +361,12 @@ class CallController(
         log("📴 Call ended — tearing down audio")
         try {
             val am = audioManager
-            // Browser-driven call: the phone was quiet (mixer muted, voice volume at the floor), so
-            // make it audible FIRST and only then start the "call ended" cue. Started from
-            // STATE_DISCONNECTED into the mute (the old way) only its tail came through after the
-            // unmute — a click. The clip sounds while the capture teardown below runs; awaited before
-            // the mode reset so the route change does not cut it. A manual call keeps the operator's
-            // volume (the unmute is an idempotent safety net) and got its cue in onCallDisconnected()
-            // already. Like the start cue, only for a call that actually connected — busy / no
-            // answer gets no "ended" without a "started".
-            // A headset paired to the phone plays every sound of the call, this cue too. By the hang-up Telecom has
-            // closed the headset's call link, so a cue on the call route came out of the phone itself, unmuted just for
-            // it. With a headset the phone stays muted, the call mode goes first and the cue is routed like media -
-            // onto the headset's music link; the earpiece + loudspeaker come back once it is over
-            val isCueOnHeadset = wasBrowserDriven && headsetName() != HEADSET_NONE
-            if (isCueOnHeadset) {
-                if (!isCallActive) am.mode = AudioManager.MODE_NORMAL
-            } else if (wasBrowserDriven) liftQuietState() else RootUtils.unmutePhoneSpeaker()
-            // with no headset on the phone the website plays its own end sound - the phone plays none
-            if (wasBrowserDriven && wasConnected && isCueOnHeadset) callSounds.play(R.raw.end_call, isHeadsetRoute = true)
+            // A browser-driven call plays no "call ended" cue of the phone's own: the website plays its end sound on the
+            // laptop - the one place he listens. A cue routed like media after the call link closed came out of the
+            // phone's own loudspeaker whenever the laptop held no music link. The phone stays quiet until the capture
+            // below is off. A manual call keeps the operator's volume (the unmute is an idempotent safety net) and got
+            // its cue in onCallDisconnected() already
+            if (!wasBrowserDriven) RootUtils.unmutePhoneSpeaker()
             RootUtils.disableIncallMusicCapture()
             RootUtils.disableIncallMusicInjection()
             // a dial nobody answered ends with the dial's own sound still lowered - the next one starts at full
@@ -394,17 +375,18 @@ class CallController(
             // Every call: a manual call's cue (started in onCallDisconnected) may still be sounding
             // too, and the mode reset below would re-route it mid-clip. No-op when nothing plays.
             callSounds.awaitFinished()
-            if (isCueOnHeadset && !isPhoneKeptMuted()) RootUtils.unmutePhoneSpeaker()
             // the mic level the website's "Mic vol" changed goes back to the phone's own
             if (micVolStatus == MIC_VOL_CODEC) RootUtils.restoreMicVolume()
             micVolStatus = ""
-            // The laptop dialed again while the cue played - the volume and the mode are that call's now
+            // The laptop dialed again while this teardown ran - the volume, the mode and the quiet phone are that call's now
             if (!isCallActive) {
-                // The cue is over — the operator's own voice volume comes back, not the cue's max, so
-                // the next call (manual, or this gateway's next ring) does not start at full blast.
+                // the operator's own voice volume comes back, never the level this call set
                 restoreVoiceVolume()
                 am.isSpeakerphoneOn = false
                 am.mode = AudioManager.MODE_NORMAL
+                // the earpiece + loudspeaker back for the phone's next manual call - MusicCallLink keeps them muted while
+                // it holds a headset's link for a song
+                if (wasBrowserDriven && !isPhoneKeptMuted()) RootUtils.unmutePhoneSpeaker()
                 onCallAudioReset()
             }
         } catch (_: Exception) {}
@@ -910,9 +892,9 @@ class CallController(
 
     // Wired to GsmInCallService.onCallDisconnected (Telecom STATE_DISCONNECTED, just before
     // onCallRemoved). A manual call is audible as-is, so its "call ended" cue plays right here,
-    // still on the call route like any dialer's end tone. A browser-driven call is muted at this
-    // point — its cue plays in teardownCall() once the phone is unmuted. A call that never
-    // connected (missed or rejected incoming) gets no cue: no "started" means no "ended".
+    // still on the call route like any dialer's end tone. A browser-driven call gets no cue of the
+    // phone's own - the website plays its end sound. A call that never connected (missed or rejected
+    // incoming) gets no cue: no "started" means no "ended".
     private fun onCallDisconnected() {
         if (browserDrivenCall || !callConnectedHandled.get()) return
         callSounds.play(R.raw.end_call)

@@ -8,7 +8,8 @@ import android.os.SystemClock
 import androidx.annotation.RawRes
 
 /**
- * Plays the short start/end call clips (res/raw/start_call.mp3, end_call.mp3) on the phone.
+ * Plays the short start/end call clips (res/raw/start_call.mp3, end_call.mp3) on the phone - a call dialed or
+ * answered on the phone itself only; a call the laptop drives gets the website's own sounds.
  * USAGE_VOICE_COMMUNICATION_SIGNALLING is what in-call DTMF tones use, so the clip follows the
  * live call route (earpiece / loudspeaker / headset) instead of the media speaker.
  * One clip at a time — a new play() cuts the previous one.
@@ -17,9 +18,9 @@ import androidx.annotation.RawRes
  * Never re-encode or "normalize" them: the first copies were pushed ~3 dB hotter and decoded
  * above full scale, which the 16-bit playback path clipped into a metallic click.
  *
- * Callers that flip the EAR_S/SPK mixer around a clip must wait for awaitFinished() first.
- * A fixed sleep is not enough: in-call playback starts a few hundred ms late on this HAL, and
- * muting the mixer while the clip is still sounding is what turned it into a short "tick".
+ * A caller that resets the call mode after a clip waits for awaitFinished() first. A fixed sleep is
+ * not enough: in-call playback starts a few hundred ms late on this HAL, and a route change while the
+ * clip still sounds cuts it into a short "tick".
  */
 class CallSounds(private val context: Context, private val log: GsmLogger) {
     private var player: MediaPlayer? = null
@@ -29,22 +30,13 @@ class CallSounds(private val context: Context, private val log: GsmLogger) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
 
-    // the end cue with a headset paired to the phone: by the hang-up Telecom has closed the headset's call link, so the
-    // call route above is the phone's own earpiece / loudspeaker. Routed like media it plays on the headset's music link
-    // (MusicPlayer's usage - no in-call media mute on it)
-    private val headsetAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build()
-
-    /** Starts the clip and returns at once. isHeadsetRoute: routed like media, onto a headset paired to the phone. */
+    /** Starts the clip and returns at once. */
     @Synchronized
-    fun play(@RawRes resId: Int, isHeadsetRoute: Boolean = false) {
+    fun play(@RawRes resId: Int) {
         release()
         try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val clipAttributes = if (isHeadsetRoute) headsetAttributes else attributes
-            val mp = MediaPlayer.create(context, resId, clipAttributes, am.generateAudioSessionId()) ?: run {
+            val mp = MediaPlayer.create(context, resId, attributes, am.generateAudioSessionId()) ?: run {
                 log("🔈 CallSounds: could not create a player for res $resId")
                 return
             }
