@@ -339,6 +339,11 @@ class GsmInCallService : InCallService() {
 
         val isMuted: Boolean get() = currentAudioState?.isMuted == true
 
+        // CallController after BluetoothTrust.reconnectCallLink - the call on goes onto the call link opened again
+        fun routeCallToBluetooth() {
+            instance?.routeToBluetoothIfAvailable()
+        }
+
         // SET_MIC_MUTED from the laptop's [Mute] - the phone's own mic / the headset's mic, the call's one uplink.
         // false = no live call
         fun updateMicMuted(muted: Boolean): Boolean {
