@@ -37,10 +37,10 @@ class GsmInCallService : InCallService() {
                     routeToBluetoothIfAvailable()
                     onCallActive?.invoke()
                 }
-                // "Call ended" cue — CallController owns both clips (see its callSounds): a
-                // browser-driven call is muted at this point, so the controller plays the cue in
-                // teardownCall() after unmuting; a manual call gets it right away. Telecom (the
-                // system service, not the dialer) may still add its own endcall beep on top.
+                // "Call ended" cue — CallController owns both clips (see its callSounds): a manual
+                // call gets it right away, a browser-driven call gets none (the website plays its
+                // end sound). Telecom (the system service, not the dialer) may still add its own
+                // endcall beep on top.
                 Call.STATE_DISCONNECTED -> onCallDisconnected?.invoke()
             }
         }
@@ -330,7 +330,7 @@ class GsmInCallService : InCallService() {
         // reliable fallback for when TelephonyManager misses OFFHOOK (MIUI quirk).
         @Volatile var onCallActive: (() -> Unit)? = null
         // Set by CallController.wireDialerCallbacks() — invoked on STATE_DISCONNECTED (before
-        // onCallRemoved) so the controller can play the "call ended" cue at the right moment.
+        // onCallRemoved) so the controller can play a manual call's "call ended" cue at the right moment.
         @Volatile var onCallDisconnected: (() -> Unit)? = null
         // Invoked on onCallRemoved — the fast/reliable "call ended" signal (Telecom), used to
         // trigger immediate audio teardown instead of relying on the slow MIUI IDLE callback.

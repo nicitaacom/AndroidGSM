@@ -75,7 +75,7 @@ class CallController(
     @Volatile private var browserDialId: String? = null
 
     // The operator's voice-call volume at dial time, handed back after the call: a browser-driven
-    // call drives that volume itself (the floor while the phone is quiet, max around a cue).
+    // call drives that volume itself (the floor while the phone is quiet, max on the loudspeaker).
     // -1 = nothing captured (manual call).
     @Volatile private var voiceVolumeBeforeCall = -1
 
@@ -355,7 +355,7 @@ class CallController(
         callRecorder.stop()
         // before the audio socket below is dropped - its upload backlog is part of the line
         dialQualityLog.stop()
-        // The laptop may dial again while this teardown still waits for the end cue (up to 1.5 s): this call's handler
+        // The laptop may dial again while this teardown still runs (a manual call's end cue: up to 1.5 s): this call's handler
         // is taken here, so the socket the next dial opens for itself is never the one dropped below
         val handler = audioWsHandlerRef.handler
         audioWsHandlerRef.handler = null
@@ -743,7 +743,7 @@ class CallController(
         RootUtils.mutePhoneSpeaker()
     }
 
-    // The opposite, whatever the route — around a cue, and before the volume is handed back.
+    // The opposite: the loudspeaker the operator turned on during a browser-driven call (applyPhoneAudibility).
     private fun liftQuietState() {
         setVoiceVolume(maxVoiceVolume)
         RootUtils.unmutePhoneSpeaker()
