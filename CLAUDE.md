@@ -69,6 +69,7 @@ Routed by `role` query param:
 
 ## What NOT to do
 
+- **Never reboot this phone into recovery while /data is encrypted, and never tap Magisk's "Requires additional setup".** 09.12.2026: that Magisk dialog rebooted into OrangeFox R12.0 kernel_419 (its notes: "Do not use with MIUI ROMs"), MIUI's /data key header was gone after it, the phone asked a disk password nobody set -> Format Data. Read `readme.md` "The trap of 09.12.2026" (5 rules) before any recovery, boot image or Magisk step.
 - Do not add local Android UI buttons for `START_SERVICE` / `START_TEST`. SERVICE-ready state starts when the command WebSocket connects; TEST still starts through the frontend command.
 - Do not use `getRunningServices()` to check if GsmService is running — broken on Android 8+
 - Do not set `isServiceAudioActive = false` in `handleCallEnded` — phone stays in SERVICE mode between calls
