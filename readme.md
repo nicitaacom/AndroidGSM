@@ -335,6 +335,12 @@ onPhoneRouteChanged    the dial rings on EARPIECE, BLUETOOTH in the mask   ─�
 "🔵 Bluetooth: call link to kali opened again - <why>" in ⚙ Logs ──▶ GsmInCallService.routeCallToBluetooth()
 ```
 
+- the link's state is checked after the disconnect: a link never dropped logs "not dropped", never "opened again"
+- connect is asked twice when the 1st one gives no link in 4 s - the laptop may knock on its own in the same second
+- "⚠️ Bluetooth: the call link's sound is up again with no dial" 1 s after a reconnect = Telecom opened the link again
+  by itself - the next dial's checks reconnect it
+
+
 ## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
 
 His ask 08.12.2026: _"think about wrokarounds here and all possible ways to call from other wifi other country but phone
