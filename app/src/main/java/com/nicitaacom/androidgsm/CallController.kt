@@ -96,12 +96,6 @@ class CallController(
     // ms of the laptop's last CALL_STARTED - callStateMap counts the dial as on until Telecom has added its call
     @Volatile private var browserCallStartedAtMs = 0L
 
-    // This dial already asked reconnectCallLink for ringing on the earpiece - once per dial
-    private val isEarpieceReconnectAsked = AtomicBoolean(false)
-
-    // ms of the last teardownCall - a dial placed right after it finds the old call link still closing, not left over
-    @Volatile private var lastTeardownAtMs = 0L
-
     // "bluetooth" | "codec" | "none" | "" - where the website's "Mic vol" stands on this call: a Bluetooth headset's
     // mic has no volume on the phone, the phone's own mic / a wired mic took it ("codec"), no mixer control took it
     // ("none"), nothing was asked yet (""). Goes out with the call state, the website's gear menu shows it
@@ -117,6 +111,9 @@ class CallController(
     // Start / end cues (res/raw/start_call.mp3, end_call.mp3) of a manual call - a browser-driven call gets none, the
     // website plays its own. Owned here, not by GsmInCallService: this class knows which call is which.
     private val callSounds = CallSounds(context, log)
+
+    // plan-09 task 81 - a call link left open with no dial gets dropped + opened again (CallLinkRepair's 4 moments)
+    private val callLinkRepair = CallLinkRepair(log, { isCallActive }, isPhoneKeptMuted, isCallLinkSoundOn, reconnectCallLink)
 
     // plan-06 task 2: records every answered call while "record every call" is on
     private val callRecorder = CallRecorder(context, audioWsHandlerRef, log, isCallOn = { isCallActive })
@@ -350,7 +347,7 @@ class CallController(
             return
         }
         setCallActive(false)
-        lastTeardownAtMs = System.currentTimeMillis()
+        callLinkRepair.onCallEnded()
         // before the capture below stops - the recording ends with the call, not with the "call ended" cue
         callRecorder.stop()
         // before the audio socket below is dropped - its upload backlog is part of the line
@@ -423,41 +420,6 @@ class CallController(
             cmdWsClient()?.sendEvent("CALL_ENDED", endedData)
             log("📴 CALL_ENDED final attempt sent")
         }.start()
-        // The laptop hangs up while Telecom still opens the call link: Telecom puts the link up after the call is gone
-        // and keeps it - the laptop writes its mic into it, the next dial on it is silent both ways. A link whose sound
-        // is up with no call STUCK_LINK_CHECK_AFTER_MS later drops + opens again. A song on the link (MusicCallLink)
-        // holds it on purpose
-        Thread {
-            runCatching { Thread.sleep(STUCK_LINK_CHECK_AFTER_MS) }
-            if (!isCallActive && isCallLinkLeftOver()) reconnectCallLinkInBackground("its sound stayed up with no dial")
-        }.start()
-    }
-
-    // The call link's sound is up while the phone holds no call and no song wants the link
-    private fun isCallLinkLeftOver(): Boolean =
-        GsmInCallService.currentCall == null && !isPhoneKeptMuted() && isCallLinkSoundOn()
-
-    // reconnectCallLink on its own thread - a dial on by then goes onto the fresh link before the answer, so the lead's
-    // first words reach the laptop. With no dial on, a link whose sound comes up again by itself is logged: Telecom
-    // held the old one open, the next dial's checks reconnect it again
-    private fun reconnectCallLinkInBackground(why: String) {
-        Thread {
-            if (!reconnectCallLink(why)) return@Thread
-            runCatching { Thread.sleep(ROUTE_AFTER_RECONNECT_MS) }
-            when {
-                isCallActive -> GsmInCallService.routeCallToBluetooth()
-                isCallLinkLeftOver() -> log("⚠️ Bluetooth: the call link's sound is up again with no dial")
-            }
-        }.start()
-    }
-
-    // A dial rings on the phone's earpiece while a Bluetooth headset (the laptop) is connected - every dial with it
-    // connected rings on it from its 1st moment. Telecom held a link left over from the call before: its answer to the
-    // route ask is "HFP audio already on. Skipping connecting." and the dial stays silent both ways
-    private fun isDialRingingOnEarpieceWithBluetooth(): Boolean {
-        if (!browserDrivenCall || callAnsweredSent.get()) return false
-        val state = GsmInCallService.currentAudioState ?: return false
-        return state.route == CallAudioState.ROUTE_EARPIECE && (state.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
     }
 
     fun handleCallStarted(data: Map<String, Any>, gsmDialer: GsmDialer?) {
@@ -485,10 +447,7 @@ class CallController(
             setPhoneQuiet()
             callConnectedHandled.set(false)  // arm for this call's OFFHOOK / STATE_ACTIVE signal
             callAnsweredSent.set(false)
-            isEarpieceReconnectAsked.set(false)
-            // the dial comes before teardownCall's check - the link left over from the call before opens again while it rings
-            val isOldLinkClosing = System.currentTimeMillis() - lastTeardownAtMs < LINK_CLOSES_WITHIN_MS
-            if (!isOldLinkClosing && isCallLinkLeftOver()) reconnectCallLinkInBackground("its sound was up before the dial")
+            callLinkRepair.onDialStarting()
             browserDrivenCall = true
             browserDialId = dialId
             setCallActive(true)
@@ -557,8 +516,7 @@ class CallController(
         voiceVolumeBeforeCall = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
         callConnectedHandled.set(false)
         callAnsweredSent.set(false)
-        // a ring answered from the laptop gets no earpiece check - its route comes with the answer (routeToBluetooth)
-        isEarpieceReconnectAsked.set(true)
+        callLinkRepair.onRingAnswered()
         browserDrivenCall = true
         browserDialId = dialId
         setCallActive(true)
@@ -963,9 +921,7 @@ class CallController(
         // su blocks - its own thread
         if (GsmInCallService.isSpeakerOn) Thread { callRecorder.onSpeakerRoute() }.start()
         if (!browserDrivenCall) return
-        if (isDialRingingOnEarpieceWithBluetooth() && isEarpieceReconnectAsked.compareAndSet(false, true)) {
-            reconnectCallLinkInBackground("the dial rang on the earpiece")
-        }
+        callLinkRepair.onRouteChanged(isDialRinging = !callAnsweredSent.get())
         Thread {
             try {
                 for (delayMs in AUDIBILITY_REAPPLY_DELAYS_MS) {
@@ -1025,10 +981,5 @@ class CallController(
         // handleCallEnded: how long a hang-up that came before Telecom added the dial waits for that dial (the dial
         // took 3 s to go OFFHOOK on 11.11.2026)
         private const val DIAL_PLACE_WAIT_MS = 10_000L
-        // a call link closes ~0.6 s after its call: up 1.5 s later at a new dial, or 3 s later in teardownCall = left over
-        private const val LINK_CLOSES_WITHIN_MS = 1_500L
-        private const val STUCK_LINK_CHECK_AFTER_MS = 3_000L
-        // reconnectCallLinkInBackground: Telecom lists the link's route ~1 s after the link is up again
-        private const val ROUTE_AFTER_RECONNECT_MS = 1_000L
     }
 }

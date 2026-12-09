@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - FIRST_LOOK_AFTER_MS after the start, then every LOOK_EVERY_MS with no call link up: the phone opens it to the
  *   device of its last call link - none yet = to each paired computer (the laptop)
  * - that device's pairing gone after a reboot -> put back from the phone's own copy (BluetoothBondBackup)
- * - a call link left open with no dial, or a dial that rings on the earpiece with the laptop connected -> CallController
+ * - a call link left open with no dial, or a dial that rings on the earpiece with the laptop connected -> CallLinkRepair
  *   asks reconnectCallLink: the link drops + opens again (plan-09 task 81)
  */
 class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
