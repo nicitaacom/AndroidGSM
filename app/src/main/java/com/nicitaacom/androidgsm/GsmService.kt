@@ -193,6 +193,11 @@ class GsmService : Service() {
                 log(if (isTrusted) "✅ Trusted gateway: permissions, battery list, background + boot" else "⚠️ Trusted gateway: a root step failed")
                 val isUsbTrusted = runCatching { RootUtils.trustUsbCable() }.getOrDefault(false)
                 log(if (isUsbTrusted) "✅ USB cable: File transfer + debugging, no window" else "⚠️ USB cable: a root step failed")
+                val isKeptRunning = runCatching { RootUtils.keepGatewayRunning(this@GsmService) }.getOrDefault(false)
+                log(
+                    if (isKeptRunning) "✅ Keep running: a root script starts AndroidGSM again within 30 s of any stop + at boot"
+                    else "⚠️ Keep running: the root script is not running",
+                )
                 bluetoothTrust.start()
             }.start()
 
@@ -260,21 +265,13 @@ class GsmService : Service() {
                 ACTION_START_TEST -> {
                     ensureRealtimeClientsInitialized()
                     startTestMode()
-                    return START_NOT_STICKY
                 }
-                ACTION_STOP_TEST -> {
-                    stopTestMode()
-                    return START_NOT_STICKY
-                }
+                ACTION_STOP_TEST -> stopTestMode()
                 ACTION_START_SERVICE -> {
                     ensureRealtimeClientsInitialized()
                     startServiceMode()
-                    return START_NOT_STICKY
                 }
-                ACTION_STOP_SERVICE -> {
-                    stopServiceMode()
-                    return START_NOT_STICKY
-                }
+                ACTION_STOP_SERVICE -> stopServiceMode()
                 ACTION_SET_MIC_SOURCE -> {
                     val source = intent.getStringExtra(EXTRA_MIC_SOURCE) ?: "browser"
                     val useBrowser = source != "phone"
@@ -290,13 +287,15 @@ class GsmService : Service() {
                         }.start()
                     }
                     cmdWsClient?.sendEvent("MIC_SOURCE_CHANGED", mapOf("source" to source))
-                    return START_NOT_STICKY
                 }
             }
         } catch (error: Exception) {
             log("ERROR in onStartCommand: ${error.message}")
         }
-        return START_NOT_STICKY
+        // plan-09 task 74 - a closed GsmService comes back: Android starts it again with no intent (onCreate opens the
+        // socket, onConnected enters SERVICE). Every return is sticky - 1 not-sticky start (a [CALL] test) would turn
+        // the restart off again. 08.12.2026 23:24:59 not-sticky: Android dropped its own 1 s restart after MIUI's night clean
+        return START_STICKY
     }
 
     // the SIM list the laptop's SIM pickers show - sent on connect, and again once SimNumberReader got a number over USSD

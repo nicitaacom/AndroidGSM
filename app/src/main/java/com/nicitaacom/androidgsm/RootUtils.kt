@@ -349,8 +349,9 @@ object RootUtils {
     }
 
     // AndroidGSM as a trusted gateway: every runtime permission it asks for granted, out of Doze's battery list (its
-    // sockets stay up with the screen off), background runs + start on boot allowed (MIUI's own autostart op 10008), and
-    // the hidden BluetoothHeadset.connect reachable for BluetoothTrust. true = every step took it
+    // sockets stay up with the screen off), background runs + start on boot allowed (MIUI's own autostart op 10008), MIUI's
+    // battery saver on "No restrictions" (powerkeeper's userTable, the row Settings -> Battery saver writes - a phone with
+    // no powerkeeper skips it), and the hidden BluetoothHeadset.connect reachable for BluetoothTrust. true = every step took it
     fun trustGateway(packageName: String, permissions: List<String>): Boolean {
         val commands = permissions.map { "pm grant $packageName $it" } + listOf(
             "dumpsys deviceidle whitelist +$packageName",
@@ -359,6 +360,8 @@ object RootUtils {
             "cmd appops set $packageName WRITE_SETTINGS allow",
             "cmd appops set $packageName SYSTEM_ALERT_WINDOW allow",
             "cmd appops set $packageName 10008 allow",
+            "if pm path com.miui.powerkeeper > /dev/null 2>&1; then content insert --uri $MIUI_BATTERY_SAVER_URI " +
+                "--bind userId:i:0 --bind pkgName:s:$packageName --bind bgControl:s:$MIUI_NO_RESTRICTIONS; fi",
             "settings put global hidden_api_policy 1",
         )
         // a permission the system grants by itself (INTERNET, ...) answers "not a changeable permission type" - fine
@@ -391,6 +394,26 @@ object RootUtils {
             .isEmpty()
     }
 
+    // plan-09 task 74 - AndroidGSM back within 30 s of any stop (MIUI's night clean, a crash, low memory) and at every boot
+    // with no wait for MIUI's held BOOT_COMPLETED: assets/androidgsm-keep-running.sh goes into Magisk's service.d and
+    // starts right now. A build that changed the script stops the old copy first - only a process that IS that script.
+    // true = the script runs
+    fun keepGatewayRunning(context: Context): Boolean {
+        val scriptFile = File(context.filesDir, KEEP_RUNNING_SCRIPT_NAME)
+        context.assets.open(KEEP_RUNNING_SCRIPT_NAME).use { input -> scriptFile.outputStream().use { input.copyTo(it) } }
+        val isScriptRunning = "grep -q $KEEP_RUNNING_SCRIPT_NAME /proc/\$(cat $KEEP_RUNNING_PID_FILE 2>/dev/null)/cmdline 2>/dev/null"
+        val (exit, output) = runSuCommand(
+            "mkdir -p $ROOT_SERVICE_DIR && " +
+                "if ! cmp -s '${scriptFile.absolutePath}' $KEEP_RUNNING_SCRIPT; then " +
+                "cp '${scriptFile.absolutePath}' $KEEP_RUNNING_SCRIPT && chmod 755 $KEEP_RUNNING_SCRIPT && " +
+                "{ if $isScriptRunning; then kill \$(cat $KEEP_RUNNING_PID_FILE); sleep 1; fi; }; fi; " +
+                "setsid sh $KEEP_RUNNING_SCRIPT > /dev/null 2>&1 < /dev/null & sleep 1; $isScriptRunning",
+            KEEP_RUNNING_START_TIMEOUT_SEC,
+        )
+        if (exit != 0) Log.w(TAG, "⚠️ keepGatewayRunning: the script is not running (exit=$exit): $output")
+        return exit == 0
+    }
+
     // MIUI's "Use USB for" window at each plug: MiUsbService opens Settings$UsbDetailsActivity (seen 08.12.2026 17:08:44
     // with UsbModeChooserReceiver already off), UsbModeChooserReceiver opens it on USB_STATE
     private val MIUI_USB_WINDOW_PARTS = listOf(
@@ -400,6 +423,16 @@ object RootUtils {
     // Magisk and KernelSU both run this folder's scripts at every boot, before adbd
     private const val ROOT_POST_FS_DATA_DIR = "/data/adb/post-fs-data.d"
     private const val ADB_NO_CONFIRM_SCRIPT = "$ROOT_POST_FS_DATA_DIR/androidgsm-adb-no-confirm.sh"
+    // Magisk and KernelSU run this folder's scripts once the phone's services are up, each in the background
+    private const val ROOT_SERVICE_DIR = "/data/adb/service.d"
+    private const val KEEP_RUNNING_SCRIPT_NAME = "androidgsm-keep-running.sh"
+    private const val KEEP_RUNNING_SCRIPT = "$ROOT_SERVICE_DIR/$KEEP_RUNNING_SCRIPT_NAME"
+    // the script writes its own pid here - the same path as PID_FILE in assets/androidgsm-keep-running.sh
+    private const val KEEP_RUNNING_PID_FILE = "/data/adb/androidgsm-keep-running.pid"
+    private const val KEEP_RUNNING_START_TIMEOUT_SEC = 10L
+    // MIUI's battery saver per package: powerkeeper's userTable, bgControl "miuiAuto" by default
+    private const val MIUI_BATTERY_SAVER_URI = "content://com.miui.powerkeeper.configure/userTable"
+    private const val MIUI_NO_RESTRICTIONS = "noRestrict"
 
     // SELF_UPDATE (plan-09 task 68): a newer build of AndroidGSM over the one running - "-r" keeps its data (the QR scanned
     // once), "-d" takes an older versionCode too. Android stops this process during the install, so the answer comes
