@@ -5,6 +5,27 @@ Android foreground service that exposes **real GSM calls** to a browser via
 
 Phone = modem. When the command-channel WebSocket connects (`/ws/audio?role=android-cmd`), the phone enters SERVICE-ready state automatically; the frontend can stop/restart SERVICE and explicitly start TEST.
 
+## 🗺️ Sections
+
+Read the sections your task touches IN FULL - `CLAUDE.md` "0. Read first" maps a task to them. A new topic: grep
+this file first, extend the section that has it - 1 topic = 1 section.
+
+- **Before any phone step:** ⛔ STOP - direct Android PCM injection · ⛔ The trap of 09.12.2026 (reboot / recovery /
+  Magisk / boot image / Format Data)
+- **Keep it running, no USB:** AndroidGSM starts again after any stop · Update over the internet · Read the phone's
+  log - no USB · The phone's own log on the website (same topic as the one before it - merge pending) · A USB cable
+  opens no window
+- **Laptop link:** Bluetooth to the laptop - it connects by itself · Confirmed laptop USB mic over Bluetooth
+- **Website mic without a Pi:** The phone abroad - every road · Historical direct Android PCM uplink experiments ·
+  Historical iterations to use website PCM
+- **Setup:** First-time setup · Config · Install and update AndroidGSM · In-app setup · Native binaries
+- **A dial:** GSM call audio paths · Call flow (SERVICE mode) · Incoming call · Call log on open · TEST mode flow ·
+  Gain control · One output for the call's sound · A dial the network sends no "tyyy" for · Recording the operator's
+  voice alone · The phone's own call state + dialId · Music during a call · Dual-SIM support · placeCall() "Mobile
+  network not available"
+- **Reference:** Architecture · Server logs · Known issues & decisions · WebSocket message schemas · Audio format ·
+  Docs (frontend integration) · the last section (for an AI)
+
 ---
 
 ## ⛔ STOP — direct Android PCM injection into a live CS call is a FIRMWARE DEAD END

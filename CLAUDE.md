@@ -1,5 +1,26 @@
 # AndroidGSM — CLAUDE.md
 
+## 0. Read first - every task, before any command or doc edit
+
+His words (09.12.2026): _"sometimes you are lazy and don't read it and then create duplicates in docs"_ + _"somewhere at
+the beginning specify for yourself what to read or always read doc in full"_.
+
+1. **Open `readme.md` -> its `## 🗺️ Sections` map (top of the file)** - pick every section the task touches from the
+   table below, then read each of those sections IN FULL (not a grep hit, not the first 20 lines)
+2. **Before writing a new doc section:** `grep -n -i "<topic word>" readme.md` - a hit = extend that section, never
+   add a 2nd one. 1 topic = 1 section
+3. **A phone step that can reboot it, write a partition or touch /data:** read "⛔ The trap of 09.12.2026" in full
+   first - every time, the same chat too
+
+| The task touches | Read these `readme.md` sections in full |
+|---|---|
+| reboot, recovery, OrangeFox, Magisk, boot image, Format Data, root | ⛔ The trap of 09.12.2026 · AndroidGSM starts again after any stop · A USB cable opens no window |
+| AndroidGSM stops / not on the VPS / "No devices connected" | AndroidGSM starts again after any stop · Update over the internet · Read the phone's log - no USB |
+| Bluetooth link to the laptop, pairing | Bluetooth to the laptop - it connects by itself |
+| website mic into a dial, Raspberry Pi, NetHunter, kernels | ⛔ STOP - direct Android PCM injection · The phone abroad - every road · Historical direct Android PCM uplink experiments |
+| a dial's audio, recording, volume | GSM call audio paths · Call flow (SERVICE mode) · Gain control · Recording the operator's voice alone |
+| a new APK / an update | Install and update AndroidGSM · Update over the internet |
+
 ## Project overview
 
 Android app (Kotlin) + Node.js backend (server.ts on VPS) + Next.js frontend.
