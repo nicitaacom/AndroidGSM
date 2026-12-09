@@ -452,6 +452,44 @@ boot -> Magisk starts service.d in the background -> the same loop, no wait for 
   `bgControl noRestrict`)
 - See it: `adb shell su -c 'cat /data/adb/androidgsm-keep-running.pid'`, `logcat -s AndroidGSMKeepRunning`
 
+## ⛔ The trap of 09.12.2026 - OrangeFox locked MIUI's disk for good (outreach-tool Dialer plan-09 task 75)
+
+His words: _"how you even got here?"_ + _"why phon is not starting properly"_ + _"document it so we don't get into this
+trap later"_.
+
+```
+09.12 08:38  my reboot test: Android starts with no password (MIUI disk lock = FDE, built-in password)
+             AndroidGSM does not start in 100 s - /cache/magisk.log "Magisk environment incomplete, abort":
+             /data/adb/magisk empty since May, so Magisk starts NO boot script (service.d, post-fs-data.d)
+08:41:37     I tap Magisk's "Requires additional setup" -> OK over USB
+             -> Magisk reboots into RECOVERY (not Android) -> the recovery on this phone = OrangeFox R12.0 kernel_419
+08:42        OrangeFox tries to unlock MIUI's disk: "FBE setup failed. Trying FDE... Unable to decrypt with default password"
+09:41 on     Android: "To start Android, enter your password" - default_password -> "Wrong password"
+             the disk key header (forceencrypt=footer: the last 16 KB of userdata) is gone - scrambled bytes there,
+             no "D0B5B1C4" header in the last 64 MB nor in /metadata (p57) -> nothing unlocks /data again -> Format Data
+```
+
+- **OrangeFox R12.0 kernel_419 is not for MIUI:** its own release notes - "Do not use with MIUI ROMs", for Android 13-16
+  with v4.19 kernels. It reports Android `99.87.36` / security date `2127-12` and a disk table for FBE custom ROMs
+  (f2fs first, `/metadata` = p57). The R11.3 notes (v4.4 kernels): "Do not use with MIUI ROMs" as well
+- **Which program wrote over the header:** not proven - between 08:38 (unlocked) and 09:41 (locked) only OrangeFox
+  touched the disk. A 2127-dated boot image (OrangeFox's date) did not unlock it either (09:57)
+- **May 2026 root guide:** Format Data + `no-verity` in OrangeFox -> the `system` line lost its `verify` flag, but
+  `/data` kept `forceencrypt=footer` (vendor `fstab.qcom` md5 `7539d173f91588ae8cecd8bb2d24471e`) -> MIUI encrypted
+  /data again at the 1st boot
+
+Rules so it never happens again:
+
+1. **Never let OrangeFox see an encrypted /data:** no recovery visit while `getprop ro.crypto.state` = `encrypted`
+2. **Never tap Magisk's "Requires additional setup" on this phone:** it reboots into recovery - fill
+   `/data/adb/magisk` as root instead (Magisk's own lib folder -> `fix_env`)
+3. **After any Format Data:** `getprop ro.crypto.state` must read `unencrypted` before the phone leaves the house
+   (`fstab.qcom`: `forceencrypt=footer` -> `encryptable=footer`) - then no recovery can lock the disk
+4. **Boot image copies on the laptop:** `/home/kali/androidgsm-backups/redmi-lavender-boot-original-2021-08.img`
+   (sha256 `b6703184...487b`, in use until 09.12) + `redmi-lavender-boot-2127-12.img` (`ea432258...a295`)
+5. **A remote phone + a dialog that reboots it:** read where it reboots first (Magisk "Recovery Mode", a recovery
+   that matches the ROM) - here the answer was "into a recovery built for another Android"
+
 ## To take a screenshot (so you don't transfer it via USB)
 
 ```bash
