@@ -381,7 +381,19 @@ the website mic that already arrives over `/ws/audio`.
 ```
 
 Ranking by "no Raspberry Pi, the SIM stays in this phone at home": 1 (best sound, kernel work) > 2 (cheapest, routing
-work) > 3 (quickest test, worst sound) > 4 (largest build). A Raspberry Pi Zero 2 W as the HFP headset stays the road with
+work) > 3 (quickest test, worst sound) > 4 (largest build).
+
+**Tested 09.12.2026 - roads 1 and "the DSP proxy port" are closed on this phone:**
+- Road 1 (virtual USB headset): `/vendor/etc/audio_platform_info.xml` sets `SND_DEVICE_IN_VOICE_USB_HEADSET_MIC
+  interface="USB_AUDIO_TX"` = USB offload (`CONFIG_SND_USB_AUDIO_QMI=y`) - the DSP takes a dial's USB mic straight from
+  the phone's own USB controller, a dummy_hcd device has none. The kernel (Predator Stormbreaker) also refuses unsigned
+  modules (`CONFIG_MODULE_SIG_FORCE=y`). NetHunter adds no route - its USB functions face another computer
+- DSP proxy port (pcm 6 "AFE-PROXY RX"): the driver (`msm-pcm-afe-v2.c`) gets "write done" from the DSP at once, so a
+  feeder has to pace itself (a paced NDK helper played 12 s in 12 000 ms). Listener test with a 2nd phone (SIM 1 dialed
+  SIM 2): `VoiceMMode1_Tx Mixer AFE_PCM_TX_MMode1` and `PROXY_TX_MMode1` (+ `PROXY_RX_Voice Mixer VoiceMMode1`) both =
+  silence at the other end, the dial stays up. Moving the dial mic off Bluetooth and back = `btfm_slim_enable_ch`
+  ADSP_EFAILED, no Bluetooth mic for the rest of that dial
+- Left without a Raspberry Pi: road 2 (loopback cable), road 3 (speaker at the mic), road 4 (VoWiFi in software) A Raspberry Pi Zero 2 W as the HFP headset stays the road with
 the least new code - the same BlueZ + PipeWire road this laptop already proved (26.11.2026).
 
 ## Update over the internet (outreach-tool Dialer plan-09 task 68) - works since 08.12.2026 17:06
