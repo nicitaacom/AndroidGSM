@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -178,10 +179,12 @@ class GsmService : Service() {
             }
 
             simPinEntry.start()
-            // a ring shows on the laptop's card, the phone next to it stays still - su blocks up to 3 s, its own thread
+            // a ring shows on the laptop's card, the phone next to it stays still and silent - su blocks up to 3 s, its own thread
             Thread {
-                val isOff = runCatching { RootUtils.disableRingVibration() }.getOrDefault(false)
-                log(if (isOff) "📳 Ring vibration off" else "⚠️ Ring vibration not turned off - no root answer")
+                val isOff = runCatching { RootUtils.disablePhoneVibration() }.getOrDefault(false)
+                log(if (isOff) "📳 Ring + notification vibration off" else "⚠️ Vibration not turned off - no root answer")
+                val isMuted = runCatching { muteRingAndNotifications() }.getOrDefault(false)
+                log(if (isMuted) "🔕 Ringtone + notification sound off" else "⚠️ Ringtone + notification sound not turned off")
             }.start()
             // a trusted gateway (plan-09 task 66): every permission it asks for, out of Doze's battery list, background runs
             // allowed - the phone works with its screen off, nobody taps "allow"
@@ -229,6 +232,17 @@ class GsmService : Service() {
             log("FATAL: Uncaught exception in onCreate: ${e.message}")
             e.printStackTrace()
         }
+    }
+
+    // the phone's own ringtone + notification sound (an SMS) at 0 = Android's vibrate mode, whose vibration is off too
+    // (RootUtils.disablePhoneVibration). A ring shows on the laptop's card, the laptop is where he listens - the phone's
+    // own loudspeaker rang next to it (outreach-tool Dialer plan-09 task 78)
+    private fun muteRingAndNotifications(): Boolean {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+        audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
+        return audioManager.getStreamVolume(AudioManager.STREAM_RING) == 0 &&
+            audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION) == 0
     }
 
     private fun buildForegroundServiceTypeMask(): Int {

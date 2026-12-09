@@ -326,12 +326,14 @@ object RootUtils {
         }
     }
 
-    // the phone's own vibration on an incoming call: 0 = off. Only the ring's - the ringer mode, the notification and the
-    // touch vibration stay as they are (VibratorService reads the 3 apart, Android 10)
-    fun disableRingVibration(): Boolean {
-        val (exit, output) = runSuCommand("settings put system ring_vibration_intensity 0")
-        if (exit == 0) Log.d(TAG, "✅ ring_vibration_intensity = 0")
-        else Log.w(TAG, "⚠️ ring_vibration_intensity not set (exit=$exit): $output")
+    // the phone's own vibration on an incoming call and on a notification (an SMS): 0 = off. The touch vibration stays as
+    // it is (VibratorService reads the 3 apart, Android 10)
+    fun disablePhoneVibration(): Boolean {
+        val (exit, output) = runSuCommand(
+            "settings put system ring_vibration_intensity 0 && settings put system notification_vibration_intensity 0"
+        )
+        if (exit == 0) Log.d(TAG, "✅ ring_vibration_intensity + notification_vibration_intensity = 0")
+        else Log.w(TAG, "⚠️ vibration intensity not set (exit=$exit): $output")
         return exit == 0
     }
 
