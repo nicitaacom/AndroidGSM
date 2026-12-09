@@ -324,13 +324,13 @@ every 60 s with no call link: Bluetooth on (turned on if off) ──▶ Bluetoot
 - **A link left open with no dial** (outreach-tool plan-09 task 81): the website hangs up a dial ~3 s in, while Telecom
   still retries the link -> Telecom keeps it up after the call (`going to AudioConnected`), the laptop's PipeWire sends
   its mic into it (`journalctl --user`: "sco-sink: mSBC/LC3 buffer overrun, dropping data" every 256 ms) -> the next
-  dial on it is silent both ways (Telecom: "HFP audio already on. Skipping connecting."). `CallController` asks
+  dial on it is silent both ways (Telecom: "HFP audio already on. Skipping connecting."). `CallLinkRepair` asks
   `BluetoothTrust.reconnectCallLink` (disconnect + connect) at 3 checks:
 
 ```
-teardownCall + 3 s     the link's sound up, no call, no song on the link   ──▶ reconnect
-handleCallStarted      the same, 1.5 s+ after the last teardown            ──▶ reconnect while it rings
-onPhoneRouteChanged    the dial rings on EARPIECE, BLUETOOTH in the mask   ──▶ reconnect (once per dial)
+onCallEnded + 3 s      the link's sound up, no call, no song on the link   ──▶ reconnect
+onDialStarting         the same, 1.5 s+ after the last call ended          ──▶ reconnect while it rings
+onRouteChanged         the dial rings on EARPIECE, BLUETOOTH in the mask   ──▶ reconnect (once per dial)
    ▼
 "🔵 Bluetooth: call link to kali opened again - <why>" in ⚙ Logs ──▶ GsmInCallService.routeCallToBluetooth()
 ```
@@ -339,6 +339,20 @@ onPhoneRouteChanged    the dial rings on EARPIECE, BLUETOOTH in the mask   ─�
 - connect is asked twice when the 1st one gives no link in 4 s - the laptop may knock on its own in the same second
 - "⚠️ Bluetooth: the call link's sound is up again with no dial" 1 s after a reconnect = Telecom opened the link again
   by itself - the next dial's checks reconnect it
+- **The laptop's mic in a dial** (outreach-tool plan-09 task 82): the call link is a mono capture stream on the laptop
+  (`media.role` Communication). WirePlumber remembers its mic: `easyeffects_source`, the raw Fifine T683 while
+  EasyEffects is down (the next mic by priority, 2009 - the muted built-in mic is 2000). 09.12.2026 16:18 the lead heard
+  nothing: `easyeffects_source` stood at 27% (-33.69 dB) - your voice reached the phone ~50x quieter. The laptop's fix
+  (`~/Documents/txt/setup.txt`, EasyEffects step):
+
+```
+mic-volume-guard.service   pactl subscribe ──▶ easyeffects_source back to 100% after any change (a page's auto gain)
+easyeffects.service        Restart=always, 3 s ──▶ a crash = the raw Fifine for ~3 s, then EasyEffects again
+                           journalctl --user -u easyeffects ──▶ the crash's signal ("status=11/SEGV")
+EasyEffects chain          rnnoise -> equalizer (Autogain out - the 2 crashes of 09.12.2026 came after it joined)
+   ▼
+the phone after the hang-up: "🎙 your voice: loudest 0.5 s -NN dBFS" (VoiceLevel) - a ⚠️ under -50 dBFS
+```
 
 
 ## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
@@ -724,6 +738,16 @@ BluetoothTrust          (plan-09 task 66) every paired device: bluetooth_headset
                         A new pairing: ACTION_PAIRING_REQUEST (priority 999) -> RootUtils.runRootBluetooth "confirm" ->
                           RootBluetooth.main as uid 0 (Android's own java runner) -> setPairingConfirmation(true) -> the
                           broadcast is aborted, the pair dialog never opens. A root answer that failed -> the dialog opens.
+                        reconnectCallLink(why): BluetoothHeadset disconnect -> STATE_DISCONNECTED -> connect, 2 asks ->
+                          STATE_CONNECTED. isCallLinkSoundOn: a connected device's sound link (SCO) is up.
+
+CallLinkRepair          (plan-09 task 81) a call link left open with no dial - CallController calls it at 4 moments
+                          (onCallEnded, onDialStarting, onRingAnswered, onRouteChanged), a left-over link gets
+                          BluetoothTrust.reconnectCallLink, then the dial on goes onto it (routeCallToBluetooth).
+
+VoiceLevel              (plan-09 task 82) the loudest 0.5 s of 16-bit PCM in dBFS. CallRecorder feeds it the "your
+                          voice only" recording -> "🎙 your voice: loudest 0.5 s -NN dBFS" after the hang-up, under
+                          -50 dBFS "⚠️ ... reached the lead near silent". VoiceLevelTest holds its 5 cases.
 
 BluetoothBondBackup     (plan-09 task 66) Android 10 deletes a pairing when the laptop reconnects in the same second the
                           phone's Bluetooth turns on after a boot (the key check fails). A pairing -> its section of
