@@ -47,7 +47,7 @@ class CallController(
     private val isPhoneKeptMuted: () -> Boolean = { false },
     // BluetoothTrust.isCallLinkSoundOn - the call link's sound is up to a connected device
     private val isCallLinkSoundOn: () -> Boolean = { false },
-    // BluetoothTrust.reconnectCallLink(why) - drops the call link + opens it again, blocks up to ~8 s
+    // BluetoothTrust.reconnectCallLink(why) - drops the call link + opens it again, blocks up to ~12 s
     private val reconnectCallLink: (String) -> Boolean = { false }
 ) {
     @Volatile var isCallActive: Boolean = false
@@ -438,20 +438,23 @@ class CallController(
         GsmInCallService.currentCall == null && !isPhoneKeptMuted() && isCallLinkSoundOn()
 
     // reconnectCallLink on its own thread - a dial on by then goes onto the fresh link before the answer, so the lead's
-    // first words reach the laptop
+    // first words reach the laptop. With no dial on, a link whose sound comes up again by itself is logged: Telecom
+    // held the old one open, the next dial's checks reconnect it again
     private fun reconnectCallLinkInBackground(why: String) {
         Thread {
-            val isUp = reconnectCallLink(why)
-            if (!isUp || !isCallActive) return@Thread
+            if (!reconnectCallLink(why)) return@Thread
             runCatching { Thread.sleep(ROUTE_AFTER_RECONNECT_MS) }
-            if (isCallActive) GsmInCallService.routeCallToBluetooth()
+            when {
+                isCallActive -> GsmInCallService.routeCallToBluetooth()
+                isCallLinkLeftOver() -> log("⚠️ Bluetooth: the call link's sound is up again with no dial")
+            }
         }.start()
     }
 
-    // A dial rings on the phone's earpiece while the laptop's call link is connected - every dial with the laptop
-    // connected rings on the laptop. Telecom held a link left over from the call before: its answer to the route ask is
-    // "HFP audio already on. Skipping connecting." and the dial stays silent both ways
-    private fun isDialRingingOnEarpieceWithLaptop(): Boolean {
+    // A dial rings on the phone's earpiece while a Bluetooth headset (the laptop) is connected - every dial with it
+    // connected rings on it from its 1st moment. Telecom held a link left over from the call before: its answer to the
+    // route ask is "HFP audio already on. Skipping connecting." and the dial stays silent both ways
+    private fun isDialRingingOnEarpieceWithBluetooth(): Boolean {
         if (!browserDrivenCall || callAnsweredSent.get()) return false
         val state = GsmInCallService.currentAudioState ?: return false
         return state.route == CallAudioState.ROUTE_EARPIECE && (state.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
@@ -960,7 +963,7 @@ class CallController(
         // su blocks - its own thread
         if (GsmInCallService.isSpeakerOn) Thread { callRecorder.onSpeakerRoute() }.start()
         if (!browserDrivenCall) return
-        if (isDialRingingOnEarpieceWithLaptop() && isEarpieceReconnectAsked.compareAndSet(false, true)) {
+        if (isDialRingingOnEarpieceWithBluetooth() && isEarpieceReconnectAsked.compareAndSet(false, true)) {
             reconnectCallLinkInBackground("the dial rang on the earpiece")
         }
         Thread {

@@ -193,7 +193,7 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
 
     // The phone drops its call link to every connected device and opens it again: Telecom's route and the laptop's
     // PipeWire then hold nothing of a link that stayed open with no dial - a dial on it is silent both ways.
-    // Blocks up to ~8 s per device - a background thread only. true = every device's call link is up again
+    // Blocks up to ~12 s per device - a background thread only. true = every device's call link is up again
     @Suppress("MissingPermission")
     fun reconnectCallLink(why: String): Boolean {
         val proxy = headsetProxy ?: return false
@@ -207,14 +207,19 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         }
     }
 
-    // One device's call link: dropped, then opened again. true = up again within LINK_STATE_WAIT_MS
+    // One device's call link: dropped, then opened again - CONNECT_ATTEMPTS asks, the laptop may knock on its own in the
+    // same second and both asks fail. true = up again
     private fun reopenCallLink(proxy: BluetoothHeadset, device: BluetoothDevice, why: String): Boolean {
-        if (!invokeHeadset(proxy, HEADSET_DISCONNECT, device)) {
-            log("⚠️ Bluetooth: call link to ${nameOf(device)} not dropped - hidden API closed ($why)")
+        val isDropped = invokeHeadset(proxy, HEADSET_DISCONNECT, device) &&
+            waitForLinkState(proxy, device, BluetoothProfile.STATE_DISCONNECTED)
+        // a link never dropped is still the old one - connect on it changes nothing and "opened again" would be wrong
+        if (!isDropped) {
+            log("⚠️ Bluetooth: call link to ${nameOf(device)} not dropped ($why)")
             return false
         }
-        waitForLinkState(proxy, device, BluetoothProfile.STATE_DISCONNECTED)
-        val isUp = invokeHeadset(proxy, HEADSET_CONNECT, device) && waitForLinkState(proxy, device, BluetoothProfile.STATE_CONNECTED)
+        val isUp = (1..CONNECT_ATTEMPTS).any {
+            invokeHeadset(proxy, HEADSET_CONNECT, device) && waitForLinkState(proxy, device, BluetoothProfile.STATE_CONNECTED)
+        }
         log(
             if (isUp) "🔵 Bluetooth: call link to ${nameOf(device)} opened again - $why"
             else "⚠️ Bluetooth: call link to ${nameOf(device)} dropped, not up again yet - the 60 s look opens it ($why)",
@@ -269,6 +274,7 @@ class BluetoothTrust(private val context: Context, private val log: GsmLogger) {
         // reconnectCallLink: a call link drops / comes up in ~1-2 s, checked every 100 ms
         const val LINK_STATE_WAIT_MS = 4_000L
         const val LINK_STATE_POLL_MS = 100L
+        const val CONNECT_ATTEMPTS = 2
         // invokeHeadset: BluetoothHeadset's hidden methods
         const val HEADSET_CONNECT = "connect"
         const val HEADSET_DISCONNECT = "disconnect"
