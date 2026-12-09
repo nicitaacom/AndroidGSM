@@ -350,7 +350,8 @@ onRouteChanged         the dial rings on EARPIECE, BLUETOOTH in the mask   ─�
 mic-volume-guard.service   pactl subscribe ──▶ easyeffects_source back to 100% after any change (a page's auto gain)
 easyeffects.service        Restart=always, 3 s ──▶ a crash = the raw Fifine for ~3 s, then EasyEffects again
                            journalctl --user -u easyeffects ──▶ the crash's signal ("status=11/SEGV")
-EasyEffects chain          rnnoise -> equalizer (Autogain out - the 2 crashes of 09.12.2026 came after it joined)
+EasyEffects chain          rnnoise -> equalizer -> autogain (back 09.12.2026 17:59, his pick: "results was a bit
+                           better when it was autogain" - the 2 crashes were never tied to it, a crash costs ~3 s)
    ▼
 the phone after the hang-up: "🎙 your voice: loudest 0.5 s -NN dBFS" (VoiceLevel) - a ⚠️ under -50 dBFS
 ```
