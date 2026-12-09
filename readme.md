@@ -428,6 +428,30 @@ each plug - + `UsbModeChooserReceiver`), `persist.security.adbinput 1`
 adbd starts - no "Allow USB debugging?" for any computer from the next boot). A part the phone lacks (no MIUI, no
 resetprop) is skipped. Cost: any computer on the cable gets adb with no tap.
 
+## AndroidGSM starts again after any stop (outreach-tool Dialer plan-09 task 74, 09.12.2026)
+
+His words: _"now fix it so I never need to fly to another country again just for you to "plug in usb""_ + _"It should
+always work"_.
+08.12.2026 23:24:59 MIUI's `com.miui.powerkeeper` fired "AutoLockOffClean in night" (its `night_clean_process`, from
+23:00) and closed AndroidGSM with 13 other processes - a foreground service at adj 200 too. Android planned its own 1 s
+restart, `START_NOT_STICKY` dropped it: 9 h with no VPS link and the laptop pairing gone with no copy put back.
+
+```
+any stop (MIUI night clean, a crash, low memory, pm install)
+  -> GsmService.onStartCommand returned START_STICKY -> Android starts GsmService again (MIUI may hold it)
+  -> /data/adb/service.d/androidgsm-keep-running.sh, every 30 s: pidof com.nicitaacom.androidgsm empty
+     -> am start-foreground-service GsmService (ACTION_START_SERVICE) -> socket up -> SERVICE -> "Ready"
+boot -> Magisk starts service.d in the background -> the same loop, no wait for MIUI to let BOOT_COMPLETED through
+```
+
+- `RootUtils.keepGatewayRunning` at every GsmService start: the asset `androidgsm-keep-running.sh` -> service.d
+  (a changed script stops its old copy first) -> started now, so no reboot is needed after an update
+- 1 copy at a time: `/data/adb/androidgsm-keep-running.pid`. Its own wake lock (`androidgsm_keep_running`, 45 s,
+  renewed every 30 s) - with AndroidGSM closed nothing else keeps the phone awake. AndroidGSM removed = the script ends
+- `RootUtils.trustGateway` sets MIUI's battery saver to "No restrictions" (`content insert` powerkeeper `userTable`
+  `bgControl noRestrict`)
+- See it: `adb shell su -c 'cat /data/adb/androidgsm-keep-running.pid'`, `logcat -s AndroidGSMKeepRunning`
+
 ## To take a screenshot (so you don't transfer it via USB)
 
 ```bash
@@ -611,7 +635,12 @@ CallScreenUpright       (plan-09 task 69) GsmInCallService's 1st call -> acceler
                           kept for after it, off again at once (ContentObserver). Every screen, MIUI's own too.
 
 RootUtils.trustGateway  (plan-09 task 66) at every service start: pm grant of every asked permission, Doze whitelist,
-                          appops RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / MIUI autostart 10008, hidden_api_policy 1.
+                          appops RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / MIUI autostart 10008, hidden_api_policy 1,
+                          MIUI battery saver "No restrictions" (task 74).
+
+RootUtils.keepGatewayRunning (plan-09 task 74) at every service start: assets/androidgsm-keep-running.sh ->
+                          /data/adb/service.d -> started now + at every boot. Every 30 s: AndroidGSM not running ->
+                          am start-foreground-service GsmService. GsmService.onStartCommand returns START_STICKY.
                         While the laptop drives the phone (GsmService.serviceActive) the phone's screen stays black: no
                           CallActivity, no screen wake lock on a dial. MainActivity + CallActivity are portrait only.
 

@@ -18,7 +18,7 @@ Backend (Node.js on VPS, Docker)
         ↕ /ws/audio (role=android-cmd → cmd channel, else → audio channel)
         ↕ /ws/audio (audio)
 Phone (Android, Kotlin)
-  GsmService — foreground service; started by the app, or after reboot when MIUI Autostart permits BootReceiver
+  GsmService — foreground service; started by the app, BootReceiver, or the root script /data/adb/service.d/androidgsm-keep-running.sh
   CommandWebSocketClient — persistent WS cmd connection
 ```
 
@@ -51,7 +51,7 @@ Routed by `role` query param:
 
 ## Service start and command WebSocket
 
-1. MainActivity starts the foreground service after permissions are granted. BootReceiver can start it after reboot when MIUI Autostart is enabled; `START_NOT_STICKY` means the OS is not asked to restart a killed service.
+1. MainActivity starts the foreground service after permissions are granted. BootReceiver can start it after reboot when MIUI Autostart is enabled. `START_STICKY` asks Android to start a closed service again, and `/data/adb/service.d/androidgsm-keep-running.sh` (`RootUtils.keepGatewayRunning`, plan-09 task 74) starts it within 30 s of any stop and at every boot.
 2. `GsmService.onCreate()` → `ensureRealtimeClientsInitialized()`
 3. `CommandWebSocketClient.connect()` → WS handshake
 4. `onOpen` → sends `CONNECTED_EXPLICIT`, starts the 10s `CONNECTED` heartbeat, then calls `onConnected`
