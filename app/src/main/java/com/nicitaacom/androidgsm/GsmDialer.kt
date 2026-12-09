@@ -81,7 +81,8 @@ class GsmDialer(private val context: Context, private val log: GsmLogger = { Mai
     }
 
 
-    // Returns a list of call-capable SIM accounts: [{id, componentName, label, simSlotIndex, number}]
+    // Returns a list of call-capable SIM accounts:
+    // [{id, componentName, label, simSlotIndex, number, countryIso, isPinKept, isPinLockOn}]
     @Suppress("MissingPermission")
     fun getSimAccounts(): List<Map<String, Any>> {
         if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) return emptyList()
@@ -96,6 +97,13 @@ class GsmDialer(private val context: Context, private val log: GsmLogger = { Mai
             } catch (e: Exception) {
                 emptyMap<Int, String>()
             }
+            // the website asks a SIM PIN under a SIM only when its PIN lock is on (plan-09 task 76). By the SIM table's
+            // real slot - on Android 10 simSlot below is the list position, and a locked SIM 1 moves SIM 2 to position 0.
+            // A SIM with no answer sends no isPinLockOn - the website asks its PIN then
+            val pinLockBySlot = RootUtils.selectPinLockBySlot()
+            val insertedSims = if (pinLockBySlot.isEmpty()) emptyList() else RootUtils.selectInsertedSims()
+            // the PINs the phone holds (QR or SET_SIM_PINS) - isPinKept: the gear menu asks no PIN for that SIM again
+            val simPins = ConfigStore.selectSimPins(context)
             telecomManager.callCapablePhoneAccounts.mapIndexedNotNull { idx, handle ->
                 try {
                     val account = telecomManager.getPhoneAccount(handle)
@@ -103,14 +111,21 @@ class GsmDialer(private val context: Context, private val log: GsmLogger = { Mai
                     val simSlot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         account?.extras?.getInt("simSlotIndex", idx) ?: idx
                     } else idx
+                    // the PhoneAccount id = the ICCID on Android 10, the subscription id on 11+ (SimPinEntry reads both)
+                    val insertedSim = insertedSims.find { it.iccid == handle.id || it.subscriptionId.toString() == handle.id }
+                    val isPinLockOn = insertedSim?.let { pinLockBySlot[it.slotIndex] }
+                    // the same 2 keys SimPinEntry looks up; a PIN the SIM refused counts as none
+                    val pin = simPins[handle.id] ?: insertedSim?.let { simPins[it.iccid] ?: simPins[it.subscriptionId.toString()] }
+                    val isPinKept = pin != null && !ConfigStore.isWrongSimPin(context, insertedSim?.iccid ?: handle.id, pin)
                     mapOf(
                         "id" to handle.id,
                         "componentName" to handle.componentName.flattenToString(),
                         "label" to label,
                         "simSlotIndex" to simSlot,
                         "number" to (numberBySlot[simSlot]?.takeIf { it.isNotBlank() } ?: SimNumberReader.select(context, handle.id)),
-                        "countryIso" to selectCountryIso(handle.id)
-                    )
+                        "countryIso" to selectCountryIso(handle.id),
+                        "isPinKept" to isPinKept
+                    ) + (isPinLockOn?.let { mapOf("isPinLockOn" to it) } ?: emptyMap())
                 } catch (e: Exception) { null }
             }
         } catch (e: Exception) {

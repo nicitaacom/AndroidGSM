@@ -33,6 +33,12 @@ class SimPinEntry(private val context: Context, private val log: GsmLogger) {
         runCatching { context.unregisterReceiver(simStateReceiver) }
     }
 
+    // a PIN that just came from /dialer (SET_SIM_PINS, plan-09 task 76) - a SIM that waits for it now gets it now, not
+    // at the next reboot
+    fun enterNow() {
+        Thread { enterWaitingPins() }.start()
+    }
+
     @Synchronized
     private fun enterWaitingPins() {
         val telephonyManager = context.getSystemService(TelephonyManager::class.java) ?: return

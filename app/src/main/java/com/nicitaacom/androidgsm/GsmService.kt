@@ -620,6 +620,17 @@ class GsmService : Service() {
                     // micGain - the website's "Mic vol": the mic the call uses right now
                     if (mic != null) callController.onMicGainChanged()
                 }
+                "SET_SIM_PINS" -> {
+                    // outreach-tool Dialer plan-09 task 76 - a SIM PIN typed in /dialer's gear menu, sent by itself:
+                    // no QR scan again. Kept like the QR's SIM_PINS, typed at once into a SIM that waits for it, then
+                    // SIM_LIST again so the gear menu reads "kept on the phone". The PIN itself is never logged
+                    val simPinsJson = data["simPins"] as? org.json.JSONObject
+                    val simPins = simPinsJson?.keys()?.asSequence()?.associateWith { simPinsJson.optString(it).trim() }.orEmpty()
+                    val keptCount = ConfigStore.insertSimPins(this, simPins)
+                    log("🔐 SIM PIN kept for $keptCount SIM(s) from /dialer - the phone types it after a reboot")
+                    simPinEntry.enterNow()
+                    Thread { sendSimList() }.start()
+                }
                 "SET_RECORDING" -> {
                     // the website's "record every call" + "delete recordings older than N days" (plan-06 tasks 5 + 7) -
                     // sent when either changes and on connect

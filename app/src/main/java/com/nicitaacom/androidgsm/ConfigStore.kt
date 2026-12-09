@@ -49,9 +49,17 @@ object ConfigStore {
             putString(KEY_BACKEND_URL, config.backendUrl)
             putString(KEY_BACKEND_BEARER, config.bearer)
         }
+        insertSimPins(context, config.simPins)
+    }
+
+    // the QR's SIM_PINS, or SET_SIM_PINS from /dialer's gear menu (plan-09 task 76 - no scan again). A PIN not in
+    // SIM_PIN_FORMAT is skipped. The count kept
+    fun insertSimPins(context: Context, simPins: Map<String, String>): Int {
+        val validSimPins = simPins.filterValues { SIM_PIN_FORMAT.matches(it) }
         context.getSharedPreferences(SIM_PINS_PREFS_NAME, Context.MODE_PRIVATE).edit(commit = true) {
-            config.simPins.forEach { (simId, pin) -> putString(simId, pin) }
+            validSimPins.forEach { (simId, pin) -> putString(simId, pin) }
         }
+        return validSimPins.size
     }
 
     fun selectSimPins(context: Context): Map<String, String> =

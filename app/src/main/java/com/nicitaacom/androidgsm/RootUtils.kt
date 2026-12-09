@@ -515,6 +515,25 @@ object RootUtils {
         emptyList()
     }
 
+    // outreach-tool Dialer plan-09 task 76 - slot -> the SIM asks its PIN at a boot (true) or not (false). Android 10
+    // has no call for it - the phone process's own dump holds it per slot: "mPhoneId=0" ... "mIccLockEnabled=true".
+    // A slot missing from the map = no answer (no root, no SIM) - the website asks the PIN then. ~0.2 s
+    fun selectPinLockBySlot(): Map<Int, Boolean> = try {
+        val (exitCode, output) =
+            runSuCommand("dumpsys activity service com.android.phone | grep -E 'mPhoneId=|mIccLockEnabled='")
+        var slotIndex: Int? = null
+        val pinLockBySlot = mutableMapOf<Int, Boolean>()
+        if (exitCode == 0) output.lines().forEach { line ->
+            Regex("""mPhoneId=(\d+)""").find(line)?.let { slotIndex = it.groupValues[1].toInt() }
+            val isPinLockOn = Regex("""mIccLockEnabled=(true|false)""").find(line)?.groupValues?.get(1)?.toBoolean()
+            slotIndex?.let { slot -> if (isPinLockOn != null) pinLockBySlot[slot] = isPinLockOn }
+        }
+        pinLockBySlot
+    } catch (exception: Exception) {
+        Log.e(TAG, "❌ SIM PIN lock query error: ${exception.message}")
+        emptyMap()
+    }
+
     // Android's own list of paired devices: 1 "[<address>]" section per device, its link key in it
     private const val BLUETOOTH_CONFIG_DIR = "/data/misc/bluedroid"
     private val BLUETOOTH_ADDRESS_FORMAT = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
