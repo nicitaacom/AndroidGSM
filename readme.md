@@ -907,8 +907,10 @@ large receive backlog, the hook plays chunks at 2x until it approaches live audi
    → CallController.onIncomingCall(number) → CommandWebSocketClient.sendEvent("INCOMING_CALL", { number })
    → server: gsm:incoming-call { number } to every tab of the user ("" = hidden number)
    → the laptop's card: "Incoming · +49..." [Ignore] [Answer] - on /dialer and at the bottom-right of every other page
-   The phone rings without vibration: GsmService.onCreate sets ring_vibration_intensity 0 (RootUtils.disableRingVibration,
-   25.11.2026)
+   The phone rings with no sound and no vibration: GsmService.onCreate -> muteRingAndNotifications sets STREAM_RING +
+   STREAM_NOTIFICATION to 0 (Android's vibrate mode - an SMS is silent too), RootUtils.disablePhoneVibration sets
+   ring_vibration_intensity + notification_vibration_intensity 0. Until 09.12.2026 MIUI's ringtone played on the phone's
+   own loudspeaker next to the laptop's card (outreach-tool Dialer plan-09 task 78)
 
 2. [Answer] on the laptop → POST /api/gsm/commands ANSWER_CALL → command channel ANSWER_CALL
    → CallController.handleAnswerCall: the pre-dial state of a browser-driven call (voice volume captured, phone quiet,
@@ -1031,6 +1033,18 @@ Both outputs at once were the operator's double "tyyy": the headset played the n
 generated one. The stream to the website also went over the phone's 2.4 GHz Wi-Fi, the radio its Bluetooth call link
 shares - for the same reason a recording's upload waits for a free line (`CallRecorder.upload`).
 
+The phone's own sounds are none of the call's (plan-09 tasks 78 + 79, 09.12.2026):
+
+```
+the dial / the hang-up of a browser-driven call → the website plays start-call.mp3 / end-call.mp3, the phone no clip
+  (CallSounds = a call dialed or answered on the phone itself only)
+a ring → the laptop's card; ringtone + notification sound at 0, no vibration (GsmService.muteRingAndNotifications,
+  RootUtils.disablePhoneVibration)
+```
+
+The phone log of 09.12.2026: 14:05:52 `MiuiAsyncRingtonePlayer: Play ringtone, looping` on a ring the laptop showed;
+13:37:04 `end_call` routed like media right after the call link closed; 13:37:07 an SMS woke the screen.
+
 ## A dial the network sends no "tyyy" for (outreach-tool Dialer plan-09 task 38, 25.11.2026)
 
 ```
@@ -1095,7 +1109,7 @@ What a call does to the song, all confirmed on the Redmi with a Bluetooth headse
 | the dial (OFFHOOK) | the song is on the call link already (was: it moved there here); `liftMusicOnCallLink()` sets the music stream to max there, so 100% is as loud as the call | Android keeps a music level per output and the call link's entry sat at 10/15, 14 dB under the call |
 | the ringing | the song keeps playing at its between-dials level (the headset at its max until the answer); only the network ringback drops, in the voice path ("Voice Rx Gain" step from the "ringing while music plays" percent) | the browser's effect 5b, only while `isCalling && !isConnected`; the headset's 1 level holds the song too, so lowering it took the song down as well (until 19.11.2026) |
 | the answer (Telecom STATE_ACTIVE) | `CALL_CONNECTED` → the browser's "keep music on answer at": 0 = `MUSIC_PAUSE`, N = `MUSIC_VOLUME N` | OFFHOOK is the dial, not the answer |
-| the hang-up | with a headset the end cue plays on the headset only: `teardownCall` keeps the phone muted, sets `MODE_NORMAL` and plays `end_call` routed like media (`CallSounds.play(isHeadsetRoute = true)`) - Telecom has closed the call link by then, the call route was the phone's own speaker. The browser resumes a pause it made / sends the "volume" percent again; Telecom closes the call link, `MusicCallLink` opens it again 0.5 s after the call is gone (`afterCall` from `teardownCall` + the SCO broadcast) | a call still on = it looks again every 0.5 s for 15 s; 5 closes in 30 s = the song stays on A2DP |
+| the hang-up | no end cue from the phone on a browser-driven call - the website plays its own end sound (outreach-tool Dialer plan-09 task 79). Until 09.12.2026 `teardownCall` played `end_call` routed like media after Telecom closed the call link: the phone's own loudspeaker whenever the laptop held no music link. The browser resumes a pause it made / sends the "volume" percent again; Telecom closes the call link, `MusicCallLink` opens it again 0.5 s after the call is gone (`afterCall` from `teardownCall` + the SCO broadcast) | a call still on = it looks again every 0.5 s for 15 s; 5 closes in 30 s = the song stays on A2DP |
 
 Two things that looked like "the phone ignores the slider" and were not:
 - the player's usage: a `USAGE_MEDIA` player is muted by AudioService for the whole call (`PlaybackActivityMonitor:
