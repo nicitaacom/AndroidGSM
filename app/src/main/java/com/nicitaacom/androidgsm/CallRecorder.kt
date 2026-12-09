@@ -36,6 +36,8 @@ class CallRecorder(
     class Take(val addedAtMs: Long, val pcm: File, val m4a: File) {
         @Volatile var error: String? = null
         @Volatile var encodeThread: Thread? = null
+        // "record only my voice": the file holds his voice alone, so its level is what the lead heard of him
+        @Volatile var isOwnVoice = false
     }
 
     private val dir: File
@@ -122,6 +124,7 @@ class CallRecorder(
             "su", "-c", "/system/bin/tinycap /proc/self/fd/1 -D 0 -d ${RootUtils.OWN_VOICE_DEVICE} -c 1 -r $SAMPLE_RATE -b 16"
         ))
         ownVoiceProcess = process
+        take.isOwnVoice = true
         Thread {
             runCatching {
                 val input = process.inputStream
@@ -176,8 +179,10 @@ class CallRecorder(
             try {
                 // a capture that brought nothing must never become a file of 0 seconds
                 if (take.pcm.length() < MIN_PCM_BYTES) error("the capture brought no sound")
-                encodeToM4a(take.pcm, take.m4a)
+                val voiceLevel = if (take.isOwnVoice) VoiceLevel(SAMPLE_RATE) else null
+                encodeToM4a(take.pcm, take.m4a, voiceLevel)
                 log("🎙 recording encoded: ${take.m4a.length() / 1024} KB")
+                voiceLevel?.let { logVoiceLevel(it) }
             } catch (error: Exception) {
                 take.m4a.delete()
                 take.error = "encode failed: ${error.message}"
@@ -283,7 +288,17 @@ class CallRecorder(
             .forEach { it.delete() }
     }
 
-    private fun encodeToM4a(pcm: File, m4a: File) {
+    // what the lead heard of him: the loudest 0.5 s of his own voice. Near silence = the laptop's mic sent nothing
+    private fun logVoiceLevel(voiceLevel: VoiceLevel) {
+        val dbfs = "%.0f dBFS".format(voiceLevel.loudestDbfs)
+        log(
+            if (voiceLevel.isSilent) "⚠️ 🎙 your voice reached the lead near silent: loudest 0.5 s $dbfs - the laptop's mic sent nothing"
+            else "🎙 your voice: loudest 0.5 s $dbfs",
+        )
+    }
+
+    // voiceLevel: measures the PCM on its way into the encoder - no 2nd read of the file
+    private fun encodeToM4a(pcm: File, m4a: File, voiceLevel: VoiceLevel?) {
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
@@ -314,6 +329,7 @@ class CallRecorder(
                                 isInputDone = true
                             } else {
                                 inBuffer.put(bytes, 0, n)
+                                voiceLevel?.add(bytes, n)
                                 codec.queueInputBuffer(inIndex, 0, n, presentationUs, 0)
                                 presentationUs += n / 2 * 1_000_000L / SAMPLE_RATE
                             }
