@@ -232,6 +232,17 @@ Since 08.12.2026 (outreach-tool Dialer plan-09 task 67) the QR also holds `SIM_P
 a SIM PIN is typed under that SIM in the gear menu. The phone keeps it in prefs `androidgsm_sim_pins` (a QR without
 `SIM_PINS` keeps the PINs scanned before) and `SimPinEntry` types it after every reboot - see the component list.
 
+Since 09.12.2026 (plan-09 task 76) the gear menu shows NO QR while a SIM with its PIN lock on has no PIN typed under it -
+a QR scanned with an empty PIN box left SIM 1 locked after the next reboot ("SIM 1 waits for its PIN - none kept"), and
+abroad nobody types it. The lock comes from the phone: SIM_LIST `isPinLockOn` per SIM (`RootUtils.selectPinLockBySlot`
+reads `mIccLockEnabled` per slot from `dumpsys activity service com.android.phone`). A SIM with its lock off shows
+"PIN off on this SIM", no box. No `isPinLockOn` (an older build, no root) = the PIN is asked.
+
+No scan again for a PIN: 1.5 s after the last digit the gear menu sends `SET_SIM_PINS { simPins }` over the command
+socket (`useSendSimPinsToPhone`) -> `ConfigStore.insertSimPins` -> `SimPinEntry.enterNow` (a SIM that waits for its PIN
+gets it now) -> SIM_LIST again with `isPinKept` (a PIN kept for that SIM, never refused) -> the box reads "✓ PIN kept on
+the phone". Neither the VPS nor the phone logs the PIN - only the count.
+
 A build without a scan reads `app/src/main/assets/androidgsm.config.json` instead (a dev shortcut):
 
 ```bash
@@ -1114,6 +1125,10 @@ on connect, no call active ──▶ SimNumberReader.readMissing ──▶ own-n
                            ──▶ digits in the reply ──▶ SharedPreferences by the SIM's account id ──▶ SIM_LIST again
 ```
 
+Each SIM also holds `isPinLockOn` (true / false) - the SIM asks its PIN at a boot or not, by the SIM table's real slot
+(on Android 10 `simSlotIndex` is the position in the list), missing when the phone has no answer - and `isPinKept`
+(the phone holds a PIN for it the SIM never refused). See "Config".
+
 The server stores SIMs per device and returns them in `/api/gsm/status`.
 The frontend (`useInitGSM.ts`) auto-selects the first SIM and exposes `simsRef`,
 `selectedSimRef`, `selectSim()` for a SIM picker UI.
@@ -1357,7 +1372,7 @@ Android → server:
 
 Server → Android:
 ```json
-{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|REJECT_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SET_MIC_MUTED|SET_MIC_SOURCE|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|REBOOT_PHONE|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
+{ "type": "command", "cmdType": "CALL_STARTED|CALL_ENDED|ANSWER_CALL|IGNORE_CALL|REJECT_CALL|GET_CALL_LOG|UPLOAD_RECORDING|SET_RECORDING|SET_MIC_MUTED|SET_MIC_SOURCE|SEND_DTMF|START_SERVICE|STOP_SERVICE|START_TEST|STOP_TEST|SET_GAIN|SET_SIM_PINS|REBOOT_PHONE|MUSIC_PLAY|MUSIC_RESUME|MUSIC_SEEK|MUSIC_PAUSE|MUSIC_VOLUME|MUSIC_STOP|SEND_SMS", "data": { "number": "...", "simAccountId": "...", "limit": 50, "playbackGain": 0.7, "songUrl": "...", "positionSec": 0, "volumePercent": 100, "percent": 100 } }
 ```
 
 `MAKE_CALL` and `CALL_START` are aliases for `CALL_STARTED`. `AUDIO_CHUNK` is a legacy
