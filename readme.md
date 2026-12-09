@@ -465,15 +465,20 @@ trap later"_.
              -> Magisk reboots into RECOVERY (not Android) -> the recovery on this phone = OrangeFox R12.0 kernel_419
 08:42        OrangeFox tries to unlock MIUI's disk: "FBE setup failed. Trying FDE... Unable to decrypt with default password"
 09:41 on     Android: "To start Android, enter your password" - default_password -> "Wrong password"
-             the disk key header (forceencrypt=footer: the last 16 KB of userdata) is gone - scrambled bytes there,
-             no "D0B5B1C4" header in the last 64 MB nor in /metadata (p57) -> nothing unlocks /data again -> Format Data
+             the disk key header (forceencrypt=footer: the last 16 KB of userdata) was intact: D0B5B1C4, type 1
+             (built-in password), aes-xts, 5 failed tries - the key inside it no longer opened the disk
+10:20        his decision: Format Data, /data without encryption (fstab.qcom encryptable=footer)
 ```
 
 - **OrangeFox R12.0 kernel_419 is not for MIUI:** its own release notes - "Do not use with MIUI ROMs", for Android 13-16
   with v4.19 kernels. It reports Android `99.87.36` / security date `2127-12` and a disk table for FBE custom ROMs
   (f2fs first, `/metadata` = p57). The R11.3 notes (v4.4 kernels): "Do not use with MIUI ROMs" as well
-- **Which program wrote over the header:** not proven - between 08:38 (unlocked) and 09:41 (locked) only OrangeFox
-  touched the disk. A 2127-dated boot image (OrangeFox's date) did not unlock it either (09:57)
+- **Why the key stopped working:** not proven - between 08:38 (unlocked) and 09:41 (locked) only OrangeFox touched
+  the disk. Leading suspect: OrangeFox's keymaster re-stamped the key to its own date `2127-12`; a 2127-dated boot
+  image alone did not unlock it (09:57) - Android's own security date props were still 2021-08
+- **My wrong read, 10:13:** "the header is gone" - OrangeFox's shell does 32-bit math, `$(( (S-16384)/512 ))` with
+  S = 117155282432 wrapped to ~1.19 GB, so I read the middle of the disk. Compute every offset on the laptop
+  (`python3 -c`) and pass the number; the 1st format of 10:21 hit the same wrap (1.19 GB fs) before the full one
 - **May 2026 root guide:** Format Data + `no-verity` in OrangeFox -> the `system` line lost its `verify` flag, but
   `/data` kept `forceencrypt=footer` (vendor `fstab.qcom` md5 `7539d173f91588ae8cecd8bb2d24471e`) -> MIUI encrypted
   /data again at the 1st boot
