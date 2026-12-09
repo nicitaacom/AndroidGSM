@@ -294,7 +294,7 @@ Every line AndroidGSM logs reaches the VPS (`PhoneLogForwarder`, see "The phone'
 `adb logcat -s GsmGateway:D CmdWS:D` still works with a cable (not `GSM` - MIUI's logd drops that tag), but the phone's
 logcat keeps ~20 min only.
 
-## Bluetooth to the laptop - it connects by itself (plan-09 tasks 66, 72, 73)
+## Bluetooth to the laptop - it connects by itself (plan-09 tasks 66, 72, 73, 81)
 
 The laptop is the phone's headset: a dial's uplink is the laptop's mic over the Bluetooth call link (HFP). The phone keeps
 that link up by itself, nobody taps "pair" or "connect" on the phone (`BluetoothTrust`, every GsmService start):
@@ -321,6 +321,19 @@ every 60 s with no call link: Bluetooth on (turned on if off) ──▶ Bluetoot
   Android 10 turns the raw-mode link down ("isScoAcceptable: rejected SCO, inCall=false", 08.12.2026 17:41:56)
 - **No link:** the laptop's log `journalctl -u bluetooth` "Hands-Free unit failed connect: Permission denied" = the
   phone refused the key - read the phone's `GET_PHONE_LOGCAT` with grep `40:1A:58` for the minute
+- **A link left open with no dial** (outreach-tool plan-09 task 81): the website hangs up a dial ~3 s in, while Telecom
+  still retries the link -> Telecom keeps it up after the call (`going to AudioConnected`), the laptop's PipeWire sends
+  its mic into it (`journalctl --user`: "sco-sink: mSBC/LC3 buffer overrun, dropping data" every 256 ms) -> the next
+  dial on it is silent both ways (Telecom: "HFP audio already on. Skipping connecting."). `CallController` asks
+  `BluetoothTrust.reconnectCallLink` (disconnect + connect) at 3 checks:
+
+```
+teardownCall + 3 s     the link's sound up, no call, no song on the link   ──▶ reconnect
+handleCallStarted      the same, 1.5 s+ after the last teardown            ──▶ reconnect while it rings
+onPhoneRouteChanged    the dial rings on EARPIECE, BLUETOOTH in the mask   ──▶ reconnect (once per dial)
+   ▼
+"🔵 Bluetooth: call link to kali opened again - <why>" in ⚙ Logs ──▶ GsmInCallService.routeCallToBluetooth()
+```
 
 ## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
 
