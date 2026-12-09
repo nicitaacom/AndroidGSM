@@ -15,7 +15,8 @@ this file first, extend the section that has it - 1 topic = 1 section.
 - **Keep it running, no USB:** AndroidGSM starts again after any stop · Update over the internet · Read the phone's
   log - no USB · The phone's own log on the website (same topic as the one before it - merge pending) · A USB cable
   opens no window
-- **Laptop link:** Bluetooth to the laptop - it connects by itself · Confirmed laptop USB mic over Bluetooth
+- **Laptop link:** Bluetooth to the laptop - it connects by itself (its last 2 bullets: silent both ways = the laptop's
+  stale sound link, and the laptop's yes with no window) · Confirmed laptop USB mic over Bluetooth
 - **Website mic without a Pi:** The phone abroad - every road · Historical direct Android PCM uplink experiments ·
   Historical iterations to use website PCM
 - **Setup:** First-time setup · Config · Install and update AndroidGSM · In-app setup · Native binaries
@@ -353,6 +354,30 @@ EasyEffects chain          rnnoise -> equalizer (Autogain out - the 2 crashes of
    ▼
 the phone after the hang-up: "🎙 your voice: loudest 0.5 s -NN dBFS" (VoiceLevel) - a ⚠️ under -50 dBFS
 ```
+
+- **Silent both ways - the laptop's Bluetooth holds a stale sound link** (09.12.2026, his words: _"leads don't hear me
+  and I don't hear them"_). Signs, all at once: the lead hears nothing, the laptop gets no "tyyy" / no voice, ⚙ Logs
+  "🔈 DIAL rang ... loudest 9634" (the phone heard the network) + "⚠️ 🎙 your voice reached the lead near silent: -96
+  dBFS". The laptop's kernel log (`journalctl -k | grep hci0`) holds "Ignoring HCI_Sync_Conn_Complete event for existing
+  connection" at the start (15:38, 15:44) and "SCO packet for unknown connection handle" at every dial after it - the
+  Realtek RTL8852BU drops the dial's sound as a link it never opened. Measured on the laptop during a 3311 dial (`parec`
+  on `easyeffects_sink.monitor`): zeros / a flat -44 dB hiss, on mSBC and CVSD alike. Not the cause (each tested
+  09.12.2026): the codec, the phone (a phone reboot changed nothing), WirePlumber, `bluez_input` volume (100%)
+
+```
+the fix (laptop, no dial on)      bluetoothctl power off ; bluetoothctl power on
+   ▼
+the phone lost the laptop pairing -> BluetoothBondBackup puts it back -> the phone pairs again
+   ▼
+the laptop's yes, no window       bt-phone-agent.service (~/.local/bin/bt-phone-agent.py, setup.txt Bluetooth step):
+                                  BlueZ's default agent, yes to 20:F4:78:DB:0F:60 only, no to every other device
+   ▼
+3311 dial: the robot -10..-15 dB on the laptop, the phone's "🎙 your voice" a number again (17:35, 09.12.2026)
+```
+
+- **Never, while he dials:** `systemctl --user restart wireplumber` - 3 restarts 17:00-17:04 (09.12.2026) and the phone
+  lost the laptop pairing, ~3.5 min with no link. **Never** a codec switch (mSBC / CVSD) for silence - both gave the same
+  silence. Test with no lead: a 3311 dial through the VPS + the `parec` level above - the robot's voice peaks above -20 dB
 
 
 ## The phone abroad - every road for the website mic without a Raspberry Pi (08.12.2026)
