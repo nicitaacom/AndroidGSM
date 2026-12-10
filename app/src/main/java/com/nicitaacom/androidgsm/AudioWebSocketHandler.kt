@@ -160,6 +160,15 @@ class AudioWebSocketHandler(
         maxDownlinkPeak = 0
     }
 
+    // DialQualityLog: the lead's side from the answer to the hang-up - the same tap the ringing came through
+    @Volatile private var leadVoiceLevel: VoiceLevel? = null
+
+    fun startLeadVoiceLevel() {
+        leadVoiceLevel = VoiceLevel(SAMPLE_RATE)
+    }
+
+    fun stopLeadVoiceLevel(): VoiceLevel? = leadVoiceLevel.also { leadVoiceLevel = null }
+
     private fun updDownlinkSound(buffer: ByteArray, byteCount: Int) {
         var peak = 0
         var i = 0
@@ -324,6 +333,7 @@ class AudioWebSocketHandler(
 
                 teeSink?.let { sink -> runCatching { sink.write(buffer, 0, offset) } }
                 updDownlinkSound(buffer, offset)
+                leadVoiceLevel?.add(buffer, offset)
 
                 // while the generated ringback plays, the downlink (the network's own ringback at the quiet
                 // voice volume) stays on the phone - one "tyyy" reaches the website, not two. A headset that

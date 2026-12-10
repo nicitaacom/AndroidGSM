@@ -6,7 +6,8 @@ import kotlin.math.sqrt
 /**
  * The loudest 0.5 s of 16-bit mono PCM, in dBFS. CallRecorder feeds it the "your voice only" recording of a dial, so
  * the log says right after the hang-up whether the lead heard anything: a laptop mic that sent silence (EasyEffects
- * down, its easyeffects_source at 27%) stays under SILENT_DBFS the whole dial
+ * down, its easyeffects_source at 27%) stays under SILENT_DBFS the whole dial. DialQualityLog feeds it the downlink tap
+ * from the answer on - the lead's side
  */
 class VoiceLevel(sampleRate: Int) {
     private val windowSamples = sampleRate / 2

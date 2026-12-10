@@ -175,13 +175,19 @@ object RootUtils {
     fun enableIncallUplinkCapture(): Boolean {
         val s0 = setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 0, 1)
         val s1 = setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 1, 1)
+        isIncallUplinkCaptureOn = s0 || s1
         return (s0 && s1).also { ok ->
             if (ok) Log.d(TAG, "✅ VOC_REC_UL elements 0+1 enabled (GSM uplink capture open)")
             else Log.e(TAG, "❌ VOC_REC_UL enable partial: element0=$s0 element1=$s1")
         }
     }
 
+    // DialQualityLog: the MultiMedia1 tap holds his voice too - its level is no lead's side then
+    @Volatile var isIncallUplinkCaptureOn = false
+        private set
+
     fun disableIncallUplinkCapture() {
+        isIncallUplinkCaptureOn = false
         setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 0, 0)
         setMixerElem("MultiMedia1 Mixer VOC_REC_UL", 1, 0)
         Log.d(TAG, "✅ VOC_REC_UL elements 0+1 disabled")

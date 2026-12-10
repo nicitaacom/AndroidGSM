@@ -63,6 +63,8 @@ class DialQualityLog(
         bluetoothDropsAtSec = null
         onRouteChanged()
         bluetoothWatcher.start()
+        // CallRecorder.start ran first - a "both voices" recording has put his voice into the tap by now
+        if (!RootUtils.isIncallUplinkCaptureOn) audioWsHandlerRef.handler?.startLeadVoiceLevel()
         sampling = executor.scheduleAtFixedRate({ takeSample() }, 0, SAMPLE_EVERY_SEC, TimeUnit.SECONDS)
     }
 
@@ -85,6 +87,7 @@ class DialQualityLog(
         bluetoothWatcher.stop()
         val durationSec = elapsedSec()
         startedAtMs = 0L
+        audioWsHandlerRef.handler?.stopLeadVoiceLevel()?.let { log(leadVoiceLine(it)) }
         if (samples.isEmpty()) return
         for (line in listOf(leadSideLine(durationSec), phoneInternetLine(durationSec))) {
             log(line)
@@ -142,6 +145,14 @@ class DialQualityLog(
             " · Bluetooth link reports ${bluetoothWatcher.reportCount}$drops" +
             " · music on ${samples.count { it.isMusicOn }}/${samples.size} samples" +
             " · phone mic muted ${samples.count { it.isMuted }}/${samples.size} samples"
+    }
+
+    // "I heard nothing" in 2 halves: near silent here = the lead's end sent nothing (the 🔈 ringing line proves the tap
+    // works), a voice here = the phone -> Bluetooth -> laptop part lost what the phone got
+    private fun leadVoiceLine(voiceLevel: VoiceLevel): String {
+        val dbfs = "%.0f dBFS".format(voiceLevel.loudestDbfs)
+        return if (voiceLevel.isSilent) "⚠️ 🔉 lead's voice reached the phone near silent: loudest 0.5 s $dbfs"
+        else "🔉 lead's voice: loudest 0.5 s $dbfs"
     }
 
     private fun phoneInternetLine(durationSec: Long): String {
