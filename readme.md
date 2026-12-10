@@ -376,6 +376,20 @@ the laptop's yes, no window       bt-phone-agent.service (~/.local/bin/bt-phone-
 3311 dial: the robot -10..-15 dB on the laptop, the phone's "🎙 your voice" a number again (17:35, 09.12.2026)
 ```
 
+- **"I heard nothing" on 1 dial - which half** (10.12.2026, his words: _"+4930887163333 today at 11:45 I heared
+  nothing"_). That dial: "🔈 DIAL rang 12 s ... loudest 9594" (the ringing came), "🎙 your voice: loudest 0.5 s -15
+  dBFS", route `BLUETOOTH` the whole 21 s, the phone's Android log at the answer = a normal HFP `AudioOn` to the laptop,
+  the laptop's links = the same as the dials before and after it that he heard. Nothing measured what the lead's end
+  sent after the answer - DialQualityLog now does, on the same tap the ringing came through:
+
+```
+the answer   ──▶ DialQualityLog.start ──▶ AudioWebSocketHandler.startLeadVoiceLevel (not while a "both voices"
+                                          recording has VOC_REC_UL on MultiMedia1 - his voice is in the tap then)
+the hang-up  ──▶ "🔉 lead's voice: loudest 0.5 s -NN dBFS"
+                 "⚠️ 🔉 lead's voice reached the phone near silent" (under -50 dBFS) = the lead's end sent nothing
+                 a voice here + he heard nothing = the phone -> Bluetooth -> laptop part lost it
+```
+
 - **Never, while he dials:** `systemctl --user restart wireplumber` - 3 restarts 17:00-17:04 (09.12.2026) and the phone
   lost the laptop pairing, ~3.5 min with no link. **Never** a codec switch (mSBC / CVSD) for silence - both gave the same
   silence. Test with no lead: a 3311 dial through the VPS + the `parec` level above - the robot's voice peaks above -20 dB
@@ -774,6 +788,8 @@ CallLinkRepair          (plan-09 task 81) a call link left open with no dial - C
 VoiceLevel              (plan-09 task 82) the loudest 0.5 s of 16-bit PCM in dBFS. CallRecorder feeds it the "your
                           voice only" recording -> "🎙 your voice: loudest 0.5 s -NN dBFS" after the hang-up, under
                           -50 dBFS "⚠️ ... reached the lead near silent". VoiceLevelTest holds its 5 cases.
+                          DialQualityLog feeds it the downlink tap from the answer on -> "🔉 lead's voice: loudest
+                          0.5 s -NN dBFS" (10.12.2026).
 
 BluetoothBondBackup     (plan-09 task 66) Android 10 deletes a pairing when the laptop reconnects in the same second the
                           phone's Bluetooth turns on after a boot (the key check fails). A pairing -> its section of
