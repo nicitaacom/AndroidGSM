@@ -370,7 +370,7 @@ the fix (laptop, no dial on)      bluetoothctl power off ; bluetoothctl power on
    ▼
 the phone lost the laptop pairing -> BluetoothBondBackup puts it back -> the phone pairs again
    ▼
-the laptop's yes, no window       bt-phone-agent.service (~/.local/bin/bt-phone-agent.py, setup.txt Bluetooth step):
+the laptop's yes, no window       bt-auto-connect.service (~/.local/bin/bt-auto-connect.py, setup.txt Bluetooth step):
                                   BlueZ's default agent, yes to 20:F4:78:DB:0F:60 only, no to every other device
    ▼
 3311 dial: the robot -10..-15 dB on the laptop, the phone's "🎙 your voice" a number again (17:35, 09.12.2026)
