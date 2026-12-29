@@ -151,7 +151,6 @@ class MainActivity : AppCompatActivity() {
         micSourceToggleButton = findViewById(R.id.micSourceToggleButton)
         scanConfigButton = findViewById(R.id.scanConfigButton)
         versionTextView.text = "outreach-tool.com | v.${BuildConfig.VERSION_NAME}"
-        evaluateVersionFreshness()
 
         copyLogsButton.setOnClickListener {
             copyLastLogsToClipboard()
@@ -257,6 +256,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         checkNetworkAvailability()  // snapshot check on resume; real-time handled by networkCallback
+        evaluateVersionFreshness()  // on every open - this screen can stay in memory for days
         // Re-check SIM on every resume — subscription list can be empty on first onCreate
         if (hasPhoneStatePermission()) {
             try { loadSimSelection() } catch (_: Exception) {}
@@ -574,21 +574,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // OUTDATED = the public GitHub repo has a newer release than this build. The VPS and the build's age have no part in it:
+    // the newest build stays up to date for as long as nothing newer is pushed
     private fun evaluateVersionFreshness() {
-        val dateToken = Regex("^(\\d{2}-\\d{2}-\\d{2})").find(BuildConfig.VERSION_NAME)?.groupValues?.get(1) ?: return
-        try {
-            val parser = SimpleDateFormat("yy-MM-dd", Locale.US)
-            val buildDate = parser.parse(dateToken) ?: return
-            val nowToken = parser.format(Date())
-            val today = parser.parse(nowToken) ?: return
-            if (buildDate.before(today)) {
-                versionTextView.setTextColor(ContextCompat.getColor(this, R.color.error_red))
-                versionTextView.text = "outreach-tool.com | v.${BuildConfig.VERSION_NAME} | OUTDATED"
-                addLog("⚠️ App build appears outdated (build date: $dateToken)")
+        Thread {
+            try {
+                val newerVersion = SelfUpdater.getNewerReleaseVersion() ?: return@Thread
+                addLog("⚠️ OUTDATED: GitHub has $newerVersion, this phone runs ${BuildConfig.VERSION_NAME}")
+                runOnUiThread {
+                    versionTextView.setTextColor(ContextCompat.getColor(this, R.color.error_red))
+                    versionTextView.text = "outreach-tool.com | v.${BuildConfig.VERSION_NAME} | OUTDATED"
+                }
+            } catch (error: Exception) {
+                // no response from GitHub = not known, the version stays with no "OUTDATED"
+                addLog("⚠️ GitHub check failed: ${error.message}")
             }
-        } catch (_: Exception) {
-            // Ignore unknown version format.
-        }
+        }.start()
     }
 
     override fun onDestroy() {

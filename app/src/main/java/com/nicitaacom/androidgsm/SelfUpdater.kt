@@ -62,16 +62,8 @@ class SelfUpdater(private val context: Context, private val log: GsmLogger) {
     // false = no usable response from GitHub, the next try is in 1 h
     private fun checkNewestRelease(): Boolean {
         try {
-            val connection = openConnection(NEWEST_RELEASE_URL, bearer = null)
-            val release = try {
-                val code = connection.responseCode
-                if (code !in 200..299) error("GitHub answered HTTP $code")
-                JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            } finally {
-                connection.disconnect()
-            }
-
-            val version = release.getString("tag_name").removePrefix("v")
+            val release = getNewestRelease()
+            val version = getReleaseVersion(release)
             if (!isNewerBuild(version, BuildConfig.VERSION_NAME, isSameCountNewer = true)) {
                 log("⬆️ GitHub check: ${BuildConfig.VERSION_NAME} is up to date, newest release $version")
                 return true
@@ -127,12 +119,6 @@ class SelfUpdater(private val context: Context, private val log: GsmLogger) {
         (context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager).callState != TelephonyManager.CALL_STATE_IDLE
     }
 
-    private fun openConnection(url: String, bearer: String?) = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = DOWNLOAD_TIMEOUT_MS
-        readTimeout = DOWNLOAD_TIMEOUT_MS
-        if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
-    }
-
     private fun download(url: String, bearer: String?, target: File) {
         val connection = openConnection(url, bearer)
         try {
@@ -157,6 +143,30 @@ class SelfUpdater(private val context: Context, private val log: GsmLogger) {
         private const val RELEASE_CHECK_EVERY_MS = 24 * 60 * 60_000L
         private const val RELEASE_CHECK_RETRY_MS = 60 * 60_000L
         private val VERSION_NAME_REGEX = Regex("""^(\d{2})-(\d{2})-(\d{2})-(\d+)\.\w+$""")
+
+        private fun openConnection(url: String, bearer: String?) = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = DOWNLOAD_TIMEOUT_MS
+            readTimeout = DOWNLOAD_TIMEOUT_MS
+            if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
+        }
+
+        // the public GitHub repo's newest release - throws when GitHub sends none
+        private fun getNewestRelease(): JSONObject {
+            val connection = openConnection(NEWEST_RELEASE_URL, bearer = null)
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) error("GitHub answered HTTP $code")
+                return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        private fun getReleaseVersion(release: JSONObject): String = release.getString("tag_name").removePrefix("v")
+
+        // MainActivity's "OUTDATED": the newest release when it is newer than this build, null = up to date
+        fun getNewerReleaseVersion(): String? =
+            getReleaseVersion(getNewestRelease()).takeIf { isNewerBuild(it, BuildConfig.VERSION_NAME, isSameCountNewer = true) }
 
         // "26-12-29-2.1c3" -> 26122902, the same sum as versionCode in app/build.gradle.kts. null = another name shape
         private fun toVersionCode(versionName: String): Int? {
