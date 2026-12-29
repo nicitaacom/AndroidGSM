@@ -273,7 +273,7 @@ held the start until somebody turned the screen on.
 (an incremental build made a 212 KB APK, 08.12.2026). `pm install` as root skips MIUI's "Install via USB" dialog:
 
 ```bash
-adb devices -l   # fac2c97 = the Redmi Note 7, the only phone AndroidGSM goes to - never an adb command without "-s"
+adb devices -l   # fac2c97 = the Redmi Note 7 - the install names it, another phone may be on the cable
 ./gradlew clean assembleDebug
 cat $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) | adb -s fac2c97 shell "cat > /data/local/tmp/androidgsm-usb.apk"
 adb -s fac2c97 shell "su -c 'pm install -r -d /data/local/tmp/androidgsm-usb.apk'"

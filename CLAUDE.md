@@ -82,8 +82,8 @@ Routed by `role` query param:
 
 ## Deploy workflow
 
-- **1 phone only: the Redmi Note 7, `adb -s fac2c97 ...` in every adb command.** The phone on the cable can change between 2 commands (29.12.2026: another phone was on it, a command with no `-s` copied an APK there and opened AndroidGSM). His words: _"use only Redmi as trusted device if I plug another phone it does not mean that you need to install AndroidGSM there"_. Another phone on the cable = no command goes to it.
-- **"Update" = the AndroidGSM already on the Redmi gets a newer version** - a push does it (readme "Auto-update"). Never a new install on any phone unless he asks for one.
+- **"Update" = the AndroidGSM already on the phone gets a newer version.** His words (29.12.2026): _"update means EXISTING version get an update"_. A push does it (readme "Auto-update"). AndroidGSM not on a phone = no install there unless he asks for one.
+- **An AndroidGSM install names the Redmi Note 7: `adb -s fac2c97 ...`** - the phone on the cable can change between 2 commands (29.12.2026: an install command with no `-s` went to another phone). Other adb commands on another phone are fine. `~/.claude/hooks/androidgsm-install-guard.py` asks him before any other AndroidGSM install, in every chat.
 - APK build command: `./gradlew clean assembleDebug` - the USB commands for the Redmi sit in the readme "Install and update AndroidGSM"
 - Logcat command: `adb logcat -s CmdWS:D GsmGateway:D GsmDialer:D AudioWebSocket:D RootUtils:D *:S` - `GsmGateway` is MainActivity.log's tag (every service line: CallController, MusicPlayer, "Unhandled command"). It was `GSM` until 2026-11-02: MIUI's logd drops that tag outright, so none of those lines ever reached logcat.
 - Before a test call: `adb logcat -c && adb logcat -G 32M` - the default 8 MiB buffer prunes the chattiest uid first, and during a call that is this app.
