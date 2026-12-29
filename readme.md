@@ -24,6 +24,7 @@ this file first, extend the section that has it - 1 topic = 1 section.
   Gain control · One output for the call's sound · A dial the network sends no "tyyy" for · Recording the operator's
   voice alone · The phone's own call state + dialId · Music during a call · Dual-SIM support · placeCall() "Mobile
   network not available"
+- **VPS down - what works, what does not:** Why gsm-outreach-tool is required
 - **Reference:** Architecture · Server logs · Known issues & decisions · WebSocket message schemas · Audio format ·
   Docs (frontend integration) · the last section (for an AI)
 
@@ -484,6 +485,14 @@ nobody at the phone, no USB, no button. 2 roads, both start at the same push:
 His words 29.12.2026: _"expected that it will check for updates every day and update from latest package"_. That day the
 VPS sent no response on any port, and the APK existed on the VPS only - a phone abroad had no road to a new build.
 
+**An update does not need gsm-outreach-tool, a dial does** (see "Why gsm-outreach-tool is required"). Road 1 is only the
+faster one: gsm-outreach-tool is down = the phone takes the same build from GitHub on road 2.
+
+**"OUTDATED" next to the version in the AndroidGSM app** = the public GitHub repo has a newer release than this phone.
+`MainActivity.onResume` reads the newest release at every open of the app. No VPS in it. No response from GitHub = the
+version alone, with no "OUTDATED". Until 29.12.2026 it compared the build's date with today, so the newest build showed
+"OUTDATED" 1 day after its push.
+
 ### Road 1 - the VPS
 
 ```
@@ -663,6 +672,47 @@ adb exec-out screencap -p 2>/dev/null | convert - -resize 360x -quality 70 /tmp/
 4. Use the website to make/end calls
 
 ---
+
+## Why gsm-outreach-tool is required
+
+**In short:** /dialer (the browser) and the phone never talk to each other directly. gsm-outreach-tool is the layer
+between them. It is down = no GSM dial from /dialer. AndroidGSM still updates itself, that needs GitHub only.
+
+gsm-outreach-tool = 1 Node server (`gsm-outreach-tool/src/server.ts`) on the VPS, address `gsm.nexgem.studio`.
+
+```
+/dialer in the browser                 gsm-outreach-tool (VPS)                  AndroidGSM on the phone
+[Call] ── POST /api/gsm/call-started ──▶ /api/commands ── CALL_STARTED ──▶ GsmDialer dials over the SIM
+"Calling..." -> "Connected" ◀── gsm:call-connected ── /ws/audio ◀── CALL_CONNECTED ── the lead picked up
+"Ready" ◀── GET /api/gsm/status, every 2 s ── lastSeen + SIMs ◀── CONNECTED, every 10 s ── "I am here"
+```
+
+**Why the browser does not open a connection to the phone itself:**
+
+- The phone has no public address. It is behind a Wi-Fi router or a mobile operator, a connection from outside stops
+  there. In another country too
+- A browser tab takes no connection from outside either
+- So both open a connection OUT, to 1 address that is always the same: gsm-outreach-tool. It passes on what each sends
+- outreach-tool's own `/api/gsm/*` routes answer 1 request and end. The phone needs a connection that stays open, or a
+  [Call] click has no way to reach it
+
+**What works while gsm-outreach-tool is down:**
+
+| what | works? | why |
+|---|---|---|
+| [Call], hang up, keypad tones, auto dial on GSM | no | each one is a command that goes through it. /dialer shows "Not ready" + `VPS "gsm-outreach-tool" is down` |
+| incoming call on the laptop with [Ignore] [Answer] | no | the phone itself still rings, answer it there |
+| SIM list, call log, ⚙ Logs, music on the phone, a recording's upload | no | the command or the event goes through it |
+| an SMS from outreach-tool through the phone's SIM | no | `POST /api/sms/send` is one of its routes |
+| a GSM dial that is already on | yes | the call runs over the SIM. Hang up on the phone |
+| the sound of that dial, phone on the laptop's Bluetooth | yes | Bluetooth, no internet in it |
+| the sound of that dial on the laptop, no Bluetooth | no | the lead's voice reaches the browser through `/ws/audio` |
+| a dial typed on the phone by hand | yes | Android + the SIM |
+| a Twilio dial from /dialer | yes | browser -> Twilio, no phone in it |
+| auto-update + the "OUTDATED" label | yes | both read the public GitHub repo's releases, see "Auto-update" road 2 |
+
+**After it is back:** nothing to do on the phone. `CommandWebSocketClient` tries again 5 s after every failed try, with
+the same QR config. /dialer goes from "Not ready" to "Ready".
 
 ## Architecture
 
