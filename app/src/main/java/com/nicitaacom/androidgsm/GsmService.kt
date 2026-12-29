@@ -57,7 +57,8 @@ class GsmService : Service() {
     private val bluetoothTrust by lazy { BluetoothTrust(this, log) }
     // plan-09 task 67 - a SIM that waits for its PIN after a reboot gets the PIN scanned with the QR
     private val simPinEntry by lazy { SimPinEntry(this, log) }
-    // plan-09 task 68 - SELF_UPDATE from the VPS after a push: waits for a free line, installs through root
+    // plan-09 task 68 - SELF_UPDATE from the VPS after a push + the newest GitHub release every 24 h: waits for a free
+    // line, installs through root
     private val selfUpdater by lazy { SelfUpdater(this, log) }
     // SEND_SMS (outreach-tool /dbr SMS blast) - lazy so a service that never sends an SMS registers no receiver
     private val smsControllerLazy = lazy { SmsController(context = this, cmdWsClient = { cmdWsClient }, log = log) }
@@ -181,6 +182,7 @@ class GsmService : Service() {
             }
 
             simPinEntry.start()
+            selfUpdater.start()
             // a ring shows on the laptop's card, the phone next to it stays still and silent - su blocks up to 3 s, its own thread
             Thread {
                 val isOff = runCatching { RootUtils.disablePhoneVibration() }.getOrDefault(false)
@@ -387,6 +389,7 @@ class GsmService : Service() {
         if (musicCallLinkLazy.isInitialized()) musicCallLink.release()
         bluetoothTrust.stop()
         simPinEntry.stop()
+        selfUpdater.stop()
         try {
             audioWsHandlerRef.handler?.stopAudioCapture()
             audioWsHandlerRef.handler?.stopAudioPlayback()

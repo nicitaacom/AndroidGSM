@@ -1,6 +1,7 @@
 # outreach-tool Dialer plan-09 task 68 - every push to production updates the phone, nobody at the phone:
 # build the APK signed with the SAME debug keystore as the laptop's builds -> PUT it to the VPS -> the VPS sends
-# SELF_UPDATE over /ws/cmd -> AndroidGSM installs it through root. The diagram: readme "Update over the internet".
+# SELF_UPDATE over /ws/cmd -> AndroidGSM installs it through root. The same APK is a GitHub release too: the phone reads
+# the newest one every 24 h, so it updates with the VPS down. The diagram: readme "Auto-update".
 # Secrets: ANDROID_DEBUG_KEYSTORE_B64 (base64 of the laptop's ~/.config/.android/debug.keystore), APK_UPLOAD_TOKEN
 # (the same value as the VPS env var APK_UPLOAD_TOKEN)
 name: apk
@@ -12,6 +13,9 @@ on:
 jobs:
   build-and-send:
     runs-on: ubuntu-latest
+    # for the "GitHub release" step - this repo's default token only reads
+    permissions:
+      contents: write
     steps:
       # the whole history: build.gradle.kts counts today's commits for versionName / versionCode
       - uses: actions/checkout@v4
@@ -47,6 +51,21 @@ jobs:
           -Pandroid.injected.signing.key.alias=androiddebugkey
           -Pandroid.injected.signing.key.password=android
           clean assembleDebug
+
+      # before the VPS step: a VPS that is down fails that step, the release is out already. SelfUpdater.kt reads the tag
+      # "v<versionName>" + the .apk of /releases/latest. A re-run of the same version only replaces the .apk
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls -t app/build/outputs/apk/debug/*.apk | head -n1)
+          VERSION=$(basename "$APK" .apk | sed 's/^gsm-v\.//')
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" "$APK" --clobber
+          else
+            gh release create "v$VERSION" "$APK" --latest --title "AndroidGSM $VERSION" \
+              --notes "Built from $GITHUB_SHA. The phone installs it by itself - see Auto-update in the readme"
+          fi
 
       - name: Send to the VPS
         run: |
