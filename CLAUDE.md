@@ -15,11 +15,11 @@ the beginning specify for yourself what to read or always read doc in full"_.
 | The task touches | Read these `readme.md` sections in full |
 |---|---|
 | reboot, recovery, OrangeFox, Magisk, boot image, Format Data, root | ⛔ The trap of 09.12.2026 · AndroidGSM starts again after any stop · A USB cable opens no window |
-| AndroidGSM stops / not on the VPS / "No devices connected" | AndroidGSM starts again after any stop · Update over the internet · Read the phone's log - no USB |
+| AndroidGSM stops / not on the VPS / "No devices connected" | AndroidGSM starts again after any stop · Auto-update · Read the phone's log - no USB |
 | Bluetooth link to the laptop, pairing | Bluetooth to the laptop - it connects by itself |
 | website mic into a dial, Raspberry Pi, NetHunter, kernels | ⛔ STOP - direct Android PCM injection · The phone abroad - every road · Historical direct Android PCM uplink experiments |
 | a dial's audio, recording, volume | GSM call audio paths · Call flow (SERVICE mode) · Gain control · Recording the operator's voice alone |
-| a new APK / an update | Install and update AndroidGSM · Update over the internet |
+| a new APK / an update | Install and update AndroidGSM · Auto-update |
 
 ## Project overview
 
@@ -82,7 +82,9 @@ Routed by `role` query param:
 
 ## Deploy workflow
 
-- APK build command: `adb shell am force-stop com.nicitaacom.androidgsm ; ./gradlew clean assembleDebug && adb install -r $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) && adb shell am start -n com.nicitaacom.androidgsm/.MainActivity`
+- **1 phone only: the Redmi Note 7, `adb -s fac2c97 ...` in every adb command.** The phone on the cable can change between 2 commands (29.12.2026: another phone was on it, a command with no `-s` copied an APK there and opened AndroidGSM). His words: _"use only Redmi as trusted device if I plug another phone it does not mean that you need to install AndroidGSM there"_. Another phone on the cable = no command goes to it.
+- **"Update" = the AndroidGSM already on the Redmi gets a newer version** - a push does it (readme "Auto-update"). Never a new install on any phone unless he asks for one.
+- APK build command: `./gradlew clean assembleDebug` - the USB commands for the Redmi sit in the readme "Install and update AndroidGSM"
 - Logcat command: `adb logcat -s CmdWS:D GsmGateway:D GsmDialer:D AudioWebSocket:D RootUtils:D *:S` - `GsmGateway` is MainActivity.log's tag (every service line: CallController, MusicPlayer, "Unhandled command"). It was `GSM` until 2026-11-02: MIUI's logd drops that tag outright, so none of those lines ever reached logcat.
 - Before a test call: `adb logcat -c && adb logcat -G 32M` - the default 8 MiB buffer prunes the chattiest uid first, and during a call that is this app.
 - **Never list a deploy step the user has already confirmed deployed.** Only mention pending items.

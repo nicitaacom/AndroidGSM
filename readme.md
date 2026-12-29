@@ -12,7 +12,7 @@ this file first, extend the section that has it - 1 topic = 1 section.
 
 - **Before any phone step:** ⛔ STOP - direct Android PCM injection · ⛔ The trap of 09.12.2026 (reboot / recovery /
   Magisk / boot image / Format Data)
-- **Keep it running, no USB:** AndroidGSM starts again after any stop · Update over the internet · Read the phone's
+- **Keep it running, no USB:** AndroidGSM starts again after any stop · Auto-update · Read the phone's
   log - no USB · The phone's own log on the website (same topic as the one before it - merge pending) · A USB cable
   opens no window
 - **Laptop link:** Bluetooth to the laptop - it connects by itself (its last 2 bullets: silent both ways = the laptop's
@@ -264,7 +264,8 @@ cp app/src/main/assets/androidgsm.config.example.json app/src/main/assets/androi
 
 **Update = a push.** Every push to `production` -> GitHub Actions `.github/workflows/apk.yml` builds the APK -> the VPS
 -> SELF_UPDATE -> the phone installs it as root, nobody at the phone, no USB, no button. ⚙ Logs shows
-"⬆️ Updated <old> -> <new>" (works since 08.12.2026 17:06 - see "Update over the internet"). The new build starts
+"⬆️ Updated <old> -> <new>" (works since 08.12.2026 17:06 - see "Auto-update", with the VPS down the phone takes the
+GitHub release instead). The new build starts
 20 s after the install by itself, screen off too (`RootUtils.installUpdate`, since 08.12.2026 18:00) - before it MIUI
 held the start until somebody turned the screen on.
 
@@ -272,10 +273,10 @@ held the start until somebody turned the screen on.
 (an incremental build made a 212 KB APK, 08.12.2026). `pm install` as root skips MIUI's "Install via USB" dialog:
 
 ```bash
-adb devices   # must show device, not unauthorized
+adb devices -l   # fac2c97 = the Redmi Note 7, the only phone AndroidGSM goes to - never an adb command without "-s"
 ./gradlew clean assembleDebug
-cat $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) | adb shell "cat > /data/local/tmp/androidgsm-usb.apk"
-adb shell "su -c 'pm install -r -d /data/local/tmp/androidgsm-usb.apk'"
+cat $(ls -t app/build/outputs/apk/debug/*.apk | head -n1) | adb -s fac2c97 shell "cat > /data/local/tmp/androidgsm-usb.apk"
+adb -s fac2c97 shell "su -c 'pm install -r -d /data/local/tmp/androidgsm-usb.apk'"
 ```
 
 A phone with no root yet: `adb install -r <apk>` and tap "Install" on the phone.
@@ -469,11 +470,21 @@ work) > 3 (quickest test, worst sound) > 4 (largest build).
 - Left without a Raspberry Pi: road 2 (loopback cable), road 3 (speaker at the mic), road 4 (VoWiFi in software) A Raspberry Pi Zero 2 W as the HFP headset stays the road with
 the least new code - the same BlueZ + PipeWire road this laptop already proved (26.11.2026).
 
-## Update over the internet (outreach-tool Dialer plan-09 task 68) - works since 08.12.2026 17:06
+## Auto-update (outreach-tool Dialer plan-09 task 68) - works since 08.12.2026 17:06
 
 His words 08.12.2026: _"so when it will be in another country I don't need to fly there just to reinstall"_ +
 _"no necessery to have a button"_ + _"web socket since we decided to use only that"_. A push updates the phone by itself,
-nobody at the phone, no USB, no button:
+nobody at the phone, no USB, no button. 2 roads, both start at the same push:
+
+| road | when the phone updates | needs the VPS |
+|---|---|---|
+| **VPS** | seconds after GitHub Actions is done (47 s on 08.12.2026) | yes |
+| **GitHub release** (29.12.2026) | 1 min after every GsmService start, then every 24 h - 1 h after a check that failed | no |
+
+His words 29.12.2026: _"expected that it will check for updates every day and update from latest package"_. That day the
+VPS sent no response on any port, and the APK existed on the VPS only - a phone abroad had no road to a new build.
+
+### Road 1 - the VPS
 
 ```
 git push (AndroidGSM, production)
@@ -490,7 +501,7 @@ gsm-outreach-tool  keeps the newest APK on disk (os.tmpdir()/androidgsm-latest.a
    │  to every phone on /ws/audio?role=android-cmd - and to a phone that connects later, at its connect
    ▼
 AndroidGSM  GsmService.handleCommand("SELF_UPDATE") -> SelfUpdater
-   │  0. its own versionName -> skips; a dial in Android's own call list (TelecomManager.isInCall) -> logs
+   │  0. its own versionName or an older one -> skips; a dial in Android's own call list (TelecomManager.isInCall) -> logs
    │     "⏳ ... waits" and waits for a free line, never mid-dial. Never callController.isCallActive: it stayed
    │     true after a dial on 08.12.2026 and held the update from 16:31 to the reinstall
    │  1. GET <BACKEND_URL>/api/apk with its own bearer -> filesDir/update.apk
@@ -506,8 +517,33 @@ GsmService.onCreate  ──▶  ConfigReader: SharedPreferences "androidgsm_conf
    ──▶  the dialer shows "Ready" again, the heartbeat sends the new versionName, the Logs box: "⬆️ updated to <versionName>"
 ```
 
-What makes the phone re-scan the QR: an uninstall, "Clear data", or a build with another signing key - never a
-SELF_UPDATE. Every phone of every EA gets the same APK from GitHub Actions, so they all share 1 key; a phone with
+### Road 2 - the GitHub release
+
+```
+GitHub Actions  .github/workflows/apk.yml, step "GitHub release" (before "Send to the VPS" - a VPS that is down fails
+   │                                        that step only)
+   │  gh release create v<versionName> gsm-v.<versionName>.apk --latest
+   ▼
+github.com/nicitaacom/AndroidGSM/releases   (public, like the repo - the APK holds no bearer, that comes from the QR)
+   ▲
+   │  SelfUpdater.start (GsmService.onCreate): 1 min after the start, then every 24 h
+   │  GET https://api.github.com/repos/nicitaacom/AndroidGSM/releases/latest - no token, no bearer sent
+   ▼
+SelfUpdater.isNewerBuild(tag, BuildConfig.VERSION_NAME)
+   │  no  -> "⬆️ GitHub check: <versionName> is up to date"
+   │  yes -> the .apk of that release -> the same steps 0-3 as road 1: waits for a free line, pm install -r -d, restart
+   ▼
+the QR + the SIM PINs stay, GsmService connects again
+```
+
+**Which build wins:** the newer day + commit count of `<yy-MM-dd>-<count>.<commit>`. A tie (the same day + count,
+another commit) goes to the GitHub release only. Both roads used to take every name that differs: a VPS that still
+holds an older APK would put it back over the GitHub build, and the 2 builds would swap forever.
+
+**Back to an older build:** `git revert` + push = a new build with a newer name. An older APK by hand: USB only.
+
+What makes the phone re-scan the QR: an uninstall, "Clear data", or a build with another signing key - never an
+auto-update. Every phone of every EA gets the same APK from GitHub Actions, so they all share 1 key; a phone with
 a laptop build updates only when that laptop signs with the same keystore. Every step logs to /dialer ⚙ Logs
 (see "The phone's own log on the website"), e.g. `⚠️ Update ... not installed: ... INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 
@@ -817,7 +853,8 @@ RootUtils.keepGatewayRunning (plan-09 task 74) at every service start: assets/an
                           CallActivity, no screen wake lock on a dial. MainActivity + CallActivity are portrait only.
 
 SelfUpdater             (plan-09 task 68) SELF_UPDATE { version } -> waits for a free line -> GET /api/apk ->
-                          RootUtils.installUpdate (pm install -r). See "Update over the internet".
+                          RootUtils.installUpdate (pm install -r). The newest GitHub release every 24 h too, no VPS
+                          needed. See "Auto-update".
 
 AudioStreamHandler      LEGACY — not used in call path. Kept for reference.
 ```
